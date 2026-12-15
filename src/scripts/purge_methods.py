@@ -22,7 +22,7 @@ from src.model_tools.model_manager import STAGE1_MODEL
 from src.run_tools.resume import ENSEMBLE_TRAINING
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-RESULT_CSVS = ("metrics.csv", "diagnostics.csv", "progress.csv")
+RESULT_CSVS = ("metrics.csv", "diagnostics.csv", "progress.csv", "extras.csv")
 
 
 def parse_args() -> argparse.Namespace:
@@ -36,9 +36,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def purge_studies(run_dir: Path, methods: set[str]) -> int:
+    """Deletes the per-study SQLite files (`optuna/<dataset>/fold<k>/<method>.db`), and the
+    studies of a not yet converted `optuna.db`."""
+    paths = [p for m in methods for p in run_dir.glob(f"optuna/*/fold*/{m}.db")]
+    for path in paths:
+        path.unlink()
     db = run_dir / "optuna.db"
     if not db.exists():
-        return 0
+        return len(paths)
     storage = f"sqlite:///{db}"
     names = [
         s.study_name
@@ -47,7 +52,7 @@ def purge_studies(run_dir: Path, methods: set[str]) -> int:
     ]
     for name in names:
         optuna.delete_study(study_name=name, storage=storage)
-    return len(names)
+    return len(paths) + len(names)
 
 
 def purge_csvs(run_dir: Path, methods: set[str]) -> dict[str, int]:
@@ -73,6 +78,7 @@ def purge_files(run_dir: Path, methods: set[str]) -> int:
             f"*/similarity/{method}_f*_s*.npz",
             f"*/models/{method}_f*_s*.pt",
             f"checkpoints/*/{method}_f*_s*.pt",
+            f"checkpoints/*/{method}_f*_s*_extra.pt",
         ]
     paths = {p for pattern in patterns for p in run_dir.glob(pattern)}
     for path in paths:

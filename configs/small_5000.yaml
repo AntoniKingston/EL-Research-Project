@@ -1,0 +1,71 @@
+# Smaller training sets: inside every outer fold the outer-train part is subsampled to
+# 5000 rows (stratified for classification); the inner 80/20 split is drawn from those rows and
+# the outer test fold keeps its full size. The full Stage 1 + Stage 2 procedure is re-run,
+# because the best architecture depends on the training-set size.
+#   uv run python -m src.scripts.train_orchestrator --config configs/small_5000.yaml --workers 12
+
+run_name: small_5000
+results_dir: "{project_dir}/results"
+data_dir: "{project_dir}/data"
+device: auto
+save_models: false
+
+master_seed: 42         # CV splits, max_samples subsampling, TPE sampler
+n_outer_folds: 5
+refit_seeds: [42, 67, 69, 228, 2137]
+
+training:
+  optimizer: AdamW
+  max_epochs: 200
+  patience: 16
+  batch_size: 256     # >= hidden width; 1024 would leave 1 step per epoch at n=1000
+
+hpo:
+  stage1_trials: 40     # single_resnet backbone search
+  stage2_trials: 30     # per stage 2 method
+  stage1_lr: 1.0e-3     # Stage 1 tunes only the architecture
+  stage1_wd: 1.0e-4
+  hidden_dims: [64, 128, 256]
+  ensemble_size: 8
+  pruner_warmup: 10     # MedianPruner warmup epochs
+
+checkpoint:
+  every_n_epochs: 5     # refit training-state checkpoints
+  time_budget_hours: null   # stop gracefully (resumable) after this many hours
+
+openml_links: "{project_dir}/data/links.csv"
+
+datasets:
+  electricity@5000:
+    base: electricity
+    max_train_samples: 5000
+  credit@5000:
+    base: credit
+    max_train_samples: 5000
+  MagicTelescope@5000:
+    base: MagicTelescope
+    max_train_samples: 5000
+  california@5000:
+    base: california
+    max_train_samples: 5000
+  house_16H@5000:
+    base: house_16H
+    max_train_samples: 5000
+  diamonds@5000:
+    base: diamonds
+    max_train_samples: 5000
+
+run_datasets:
+  - electricity@5000
+  - credit@5000
+  - MagicTelescope@5000
+  - california@5000
+  - house_16H@5000
+  - diamonds@5000
+
+models:
+  - resnet
+  - ensemble_none
+  - sfo_cka
+  - seq_none
+  - seq_cka

@@ -9,6 +9,8 @@ class Tangos(TabularModel):
     """TANGOS (Jeffares et al., 2023): regularizes the input-gradient attributions of the
     penultimate latent units to be sparse and mutually orthogonal."""
 
+    measure_flops = False
+
     def __init__(self, backbone: Resnet, sparsity: float, orthogonality: float):
         super().__init__(backbone.is_classification)
         self.backbone = backbone

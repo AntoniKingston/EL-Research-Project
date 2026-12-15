@@ -18,6 +18,9 @@ METHOD_ORDER = (
     "sym_cos",
     "sfo_cka",
     "sfo_cos",
+    "seq_none",
+    "seq_cka",
+    "seq_cos",
 )
 METHOD_LABELS = {
     "single_resnet": "ResNet (Stage 1)",
@@ -29,6 +32,9 @@ METHOD_LABELS = {
     "sym_cos": "Sym. Cos",
     "sfo_cka": "SFO CKA",
     "sfo_cos": "SFO Cos",
+    "seq_none": "Seq. (unreg.)",
+    "seq_cka": "Seq. CKA",
+    "seq_cos": "Seq. Cos",
 }
 DATASET_LABELS = {
     "california": "California Housing",
@@ -37,12 +43,24 @@ DATASET_LABELS = {
     "elevators": "Elevators",
     "Ailerons": "Ailerons",
     "Bike_Sharing_Demand": "Bike Sharing Demand",
+    "abalone": "Abalone",
+    "cpu_act": "CPU Act",
+    "Brazilian_houses": "Brazilian Houses",
+    "house_sales": "House Sales",
+    "MiamiHousing2016": "Miami Housing 2016",
+    "superconduct": "Superconduct",
     "electricity": "Electricity",
     "credit": "Credit",
     "default-of-credit-card-clients": "Default Credit Card",
     "covertype": "Covertype",
     "pol": "Pol",
     "MiniBooNE": "MiniBooNE",
+    "eye_movements": "Eye Movements",
+    "MagicTelescope": "MagicTelescope",
+    "bank-marketing": "Bank Marketing",
+    "jannis": "Jannis",
+    "Higgs": "Higgs",
+    "compass": "Compass",
 }
 TASK_METRICS = {
     "classification": ("accuracy", "roc_auc", "nll"),
@@ -62,9 +80,20 @@ PRIMARY_METRIC = {"classification": "nll", "regression": "rmse"}
 LOSS_METRICS = ("nll", "rmse", "mae")
 
 
-def load_metrics(run_dir: Path) -> pd.DataFrame:
+def load_metrics(run_dir: Path, methods: list[str] | None = None) -> pd.DataFrame:
+    """Outer-test metrics of the known methods (or of `methods`). Methods that do not have
+    results on every dataset of a task are dropped from that task (with a message), so the
+    rank-based statistics compare complete datasets x methods tables."""
     df = load_results(run_dir / "metrics.csv")
-    return df[df["method"].isin(METHOD_ORDER)]
+    df = df[df["method"].isin(methods if methods is not None else METHOD_ORDER)]
+    complete = set(df["method"])
+    for task, group in df.groupby("task"):
+        primary = group[group["metric"] == PRIMARY_METRIC[str(task)]]
+        counts = primary.groupby("method")["dataset"].nunique()
+        complete &= set(counts[counts == primary["dataset"].nunique()].index)
+    if dropped := sorted(set(df["method"]) - complete):
+        print(f"dropping methods without results on every dataset: {dropped}")
+    return df[df["method"].isin(complete)]
 
 
 def ordered_methods(methods) -> list[str]:

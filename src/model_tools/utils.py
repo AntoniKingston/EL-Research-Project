@@ -65,21 +65,26 @@ def fold_score(
     wd: float,
     trial: optuna.Trial | None = None,
     should_stop: Callable[[], bool] | None = None,
-) -> tuple[float, int]:
+    flop_budget: float | None = None,
+    flops_before: float = 0.0,
+) -> tuple[float, TabularModel]:
     """Trains on the inner train split with early stopping on the inner validation split.
 
-    Returns (validation task loss of the restored best weights, best epoch). With `trial`,
-    the validation loss is reported every epoch and the trial may be pruned.
+    Returns (validation task loss of the restored best weights, trained model). With `trial`,
+    the validation loss is reported every epoch and the trial may be pruned; the trial's
+    `flops` user attribute (FLOPs spent so far, plus `flops_before` from earlier inner
+    repeats) is updated first, so pruned trials still count towards FLOP budgets.
     """
+    model = model_fun().to(ctx.device)
 
     def report(epoch: int, val_loss: float) -> None:
         if trial is None:
             return
+        trial.set_user_attr("flops", flops_before + model.flops)
         trial.report(val_loss, epoch)
         if trial.should_prune():
             raise optuna.TrialPruned()
 
-    model = model_fun().to(ctx.device)
     model.fit(
         fold_data.X_train,
         fold_data.y_train,
@@ -93,8 +98,9 @@ def fold_score(
         batch_size=ctx.batch_size,
         on_epoch_end=report,
         should_stop=should_stop,
+        flop_budget=flop_budget,
     )
-    return eval_task_loss(model, fold_data.X_eval, fold_data.y_eval), model.best_epoch
+    return eval_task_loss(model, fold_data.X_eval, fold_data.y_eval), model
 
 
 def train_model(
@@ -107,11 +113,13 @@ def train_model(
     checkpoint_path: str | Path | None = None,
     checkpoint_every: int = 0,
     should_stop: Callable[[], bool] | None = None,
+    flop_budget: float | None = None,
 ) -> TabularModel:
     """Refits on the full outer training partition for a fixed number of epochs.
 
     The test partition (`fold_data.X_eval`) is never seen during training: the epoch count
-    comes from the inner validation run of the selected configuration.
+    comes from the inner validation run of the selected configuration. With `flop_budget`
+    (compute-matched runs), training stops before an epoch that would exceed it.
     """
     model = model_fun().to(ctx.device)
     model.fit(
@@ -125,5 +133,6 @@ def train_model(
         checkpoint_path=checkpoint_path,
         checkpoint_every=checkpoint_every,
         should_stop=should_stop,
+        flop_budget=flop_budget,
     )
     return model

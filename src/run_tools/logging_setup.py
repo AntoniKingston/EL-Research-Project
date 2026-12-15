@@ -27,9 +27,15 @@ DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 log = logging.getLogger(__name__)
 
 
-def setup_logging(verbosity: int) -> None:
+def _formatter(prefix: str) -> logging.Formatter:
+    fmt = FORMAT if not prefix else FORMAT.replace("%(message)s", f"[{prefix}] %(message)s")
+    return logging.Formatter(fmt, DATE_FORMAT)
+
+
+def setup_logging(verbosity: int, prefix: str = "") -> None:
     """Line-buffered stdout/stderr, `src.*` loggers to stdout at INFO / VERBOSE / DEBUG
-    (verbosity 0 / 1 / 2+), and faulthandler (SIGUSR2 dumps all thread stacks to stderr)."""
+    (verbosity 0 / 1 / 2+), and faulthandler (SIGUSR2 dumps all thread stacks to stderr).
+    `prefix` (e.g. the worker id) is put in front of every message."""
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
@@ -40,7 +46,7 @@ def setup_logging(verbosity: int) -> None:
     logger.propagate = False
     logger.handlers.clear()
     handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(logging.Formatter(FORMAT, DATE_FORMAT))
+    handler.setFormatter(_formatter(prefix))
     logger.addHandler(handler)
 
     faulthandler.enable()
@@ -48,13 +54,14 @@ def setup_logging(verbosity: int) -> None:
         faulthandler.register(signal.SIGUSR2, all_threads=True)
 
 
-def add_log_file(log_dir: Path) -> Path:
-    """Also writes all `src.*` log records to `log_dir/<timestamp>_<SLURM job id or pid>.log`."""
+def add_log_file(log_dir: Path, suffix: str = "", prefix: str = "") -> Path:
+    """Also writes all `src.*` log records to
+    `log_dir/<timestamp>_<SLURM job id or pid><suffix>.log`."""
     log_dir.mkdir(parents=True, exist_ok=True)
     job = os.environ.get("SLURM_JOB_ID", f"pid{os.getpid()}")
-    path = log_dir / f"{datetime.now():%Y%m%d-%H%M%S}_{job}.log"
+    path = log_dir / f"{datetime.now():%Y%m%d-%H%M%S}_{job}{suffix}.log"
     handler = logging.FileHandler(path, encoding="utf-8")
-    handler.setFormatter(logging.Formatter(FORMAT, DATE_FORMAT))
+    handler.setFormatter(_formatter(prefix))
     logging.getLogger(ROOT_LOGGER).addHandler(handler)
     return path
 

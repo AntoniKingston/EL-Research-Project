@@ -19,6 +19,8 @@ class FoldData:
     X_eval: np.ndarray
     y_eval: np.ndarray
     preprocessor: "FoldPreprocessor"
+    # Raw (unpreprocessed) evaluation features, for test-time corruptions.
+    X_eval_raw: pd.DataFrame | None = None
 
     @property
     def input_dim(self) -> int:
@@ -51,6 +53,8 @@ class FoldPreprocessor:
             [("num", numerical, dataset.numerical), ("cat", categorical, dataset.categorical)],
             sparse_threshold=0.0,
         )
+        self.numerical = list(dataset.numerical)
+        self.categorical = list(dataset.categorical)
         self.y_mean, self.y_std = 0.0, 1.0
 
     def fit(self, X: pd.DataFrame, y: np.ndarray) -> "FoldPreprocessor":
@@ -66,6 +70,12 @@ class FoldPreprocessor:
         if self.is_classification:
             return y
         return ((y - self.y_mean) / self.y_std).astype(np.float32)
+
+    def numerical_scale(self) -> np.ndarray:
+        """Training standard deviation of each numerical feature (after imputation)."""
+        if not self.numerical:
+            return np.zeros(0)
+        return self.features.named_transformers_["num"].named_steps["scale"].scale_
 
     def inverse_target(self, y: np.ndarray) -> np.ndarray:
         if self.is_classification:
@@ -87,4 +97,5 @@ def prepare_fold(dataset: Dataset, train_idx: np.ndarray, eval_idx: np.ndarray) 
         X_eval=preprocessor.transform_features(X_eval),
         y_eval=preprocessor.transform_target(y_eval),
         preprocessor=preprocessor,
+        X_eval_raw=X_eval,
     )
