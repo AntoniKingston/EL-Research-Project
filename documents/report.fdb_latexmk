@@ -1,13 +1,13 @@
 # Fdb version 4
-["bibtex report"] 1795696343.13394 "report.aux" "report.bbl" "report" 1795696343.70282 0
+["bibtex report"] 1797248605.44562 "report.aux" "report.bbl" "report" 1797330581.34307 0
   "./bibliography.bib" 1793266060.70613 4686 51faf80e0f34545167a6e6e59a305b1f ""
   "/usr/share/texmf-dist/bibtex/bst/base/plain.bst" 1775415801 20613 bd3fbfa9f64872b81ac57a0dd2ed855f ""
-  "report.aux" 1795696343.55532 26259 fdca613515739711abab1da7602a3925 "pdflatex"
+  "report.aux" 1797330581.01548 26361 88c5f73a135f1584141972c18bff387e "pdflatex"
   (generated)
   "report.bbl"
   "report.blg"
   (rewritten before read)
-["pdflatex"] 1795696343.17598 "report.tex" "report.pdf" "report" 1795696343.70301 0
+["pdflatex"] 1797330580.07083 "report.tex" "report.pdf" "report" 1797330581.34342 0
   "/usr/share/texmf-dist/fonts/enc/dvips/cm-super/cm-super-t1.enc" 1775415801 2971 def0b6c1f0b107b3b936def894055589 ""
   "/usr/share/texmf-dist/fonts/enc/dvips/cm-super/cm-super-ts1.enc" 1775415801 2900 1537cc8184ad1792082cd229ecc269f4 ""
   "/usr/share/texmf-dist/fonts/map/fontname/texfonts.map" 1775415801 3524 cb3e574dea2d1052e39280babc910dc8 ""
@@ -153,11 +153,11 @@
   "figures/member_norms.pdf" 1795619684.75338 21411 d98b346804619d186a91bec846d1f971 ""
   "figures/similarity.pdf" 1795619685.17564 27962 a37258476e9dc11eaf035e1ba2f2cbc8 ""
   "figures/staged_loss.pdf" 1795619684.63669 23457 f68ef13a5e99f2ef976439f0e617f34d ""
-  "report.aux" 1795696343.55532 26259 fdca613515739711abab1da7602a3925 "pdflatex"
-  "report.bbl" 1795696343.17215 3839 a38fcd1667b21a76e6722d21a3a15421 "bibtex report"
-  "report.out" 1795696343.55715 7179 d978702233f3c176ebdd7102d3c8a34f "pdflatex"
-  "report.tex" 1795696340.62815 69987 2874c134f0331114a74f15be0507d11a ""
-  "report.toc" 1795696343.5575 5265 079935e4badf872ec0c18afccdc791f2 "pdflatex"
+  "report.aux" 1797330581.01548 26361 88c5f73a135f1584141972c18bff387e "pdflatex"
+  "report.bbl" 1797248605.48976 3839 a38fcd1667b21a76e6722d21a3a15421 "bibtex report"
+  "report.out" 1797330581.0183 6799 0d8dc84aed1d9a1fcfd94a2d9af482c8 "pdflatex"
+  "report.tex" 1797330579.77783 65281 1cbc121bfdc165f5898bba9918f267e5 ""
+  "report.toc" 1797330581.0193 5011 0c8a8019ccd70048d2333936d68cb0f7 "pdflatex"
   "tables/cost.tex" 1795619685.19814 1281 353f58e3621c3c8e47205ab001673cf2 ""
   "tables/ensemble_diagnostics.tex" 1795619685.17927 1250 ed04be91402572f4201699621f2cbea3 ""
   "tables/friedman.tex" 1795619683.41777 1076 35d88171fde1e5a39eb28530f1126fcd ""

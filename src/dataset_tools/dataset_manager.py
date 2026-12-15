@@ -53,6 +53,9 @@ class IDatasetManager(ABC):
     def __init__(self, name: str, max_samples: int | None = None):
         self.name = name
         self.max_samples = max_samples
+        # Per outer fold, the outer training partition is subsampled to this size (the test
+        # fold is untouched); see `DatasetService.get_nested_splits`.
+        self.max_train_samples: int | None = None
 
     @abstractmethod
     def load(self, seed: int = 42) -> Dataset:
@@ -98,13 +101,22 @@ class CommonDatasetManager(IDatasetManager):
 class OpenMLDatasetManager(IDatasetManager):
     """OpenML dataset, downloaded once into `data_dir/raw` and loaded from the cache after."""
 
-    def __init__(self, name: str, link: str, data_dir: str | Path, max_samples: int | None = None):
+    def __init__(
+        self,
+        name: str,
+        link: str,
+        data_dir: str | Path,
+        max_samples: int | None = None,
+        cache_name: str | None = None,
+    ):
         super().__init__(name, max_samples)
         self.link = link
         self.data_dir = Path(data_dir)
+        # Variants (`base: <dataset>`) share the base dataset's cached download.
+        self.cache_name = cache_name or name
 
     def load(self, seed: int = 42) -> Dataset:
-        frame, meta = load_openml_frame(self.name, self.link, self.data_dir)
+        frame, meta = load_openml_frame(self.cache_name, self.link, self.data_dir)
         task_type = TaskType.classification if meta["is_classification"] else TaskType.regression
         return dataset_from_frame(
             self.name,

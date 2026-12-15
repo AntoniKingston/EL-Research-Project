@@ -101,7 +101,56 @@ Useful options:
 
 * `--datasets california pol` / `--models sfo_cka tangos` – restrict the run's scope.
 * `--stages hpo` or `--stages refit` – run only one phase (refits need finished studies).
+  `--stages extra` re-runs refits finished by an older code version to add the newer metrics
+  (calibration, robustness, FLOPs); it checks that the re-run reproduces the stored primary
+  metric and records itself in `extras.csv`.
 * `--fresh` – move the existing run directory aside and start from scratch.
+* `--dry-run` – list the pending tasks per stage and method, then exit.
+* `--workers N [--devices cuda:0,cuda:1]` – run N worker processes (see below).
+
+### Parallel runs
+
+The units of a run (one HPO study per dataset, fold and method; one refit per dataset, fold,
+method and seed) are independent apart from their dependencies (Stage 2 HPO needs Stage 1,
+refits need their study), so `--workers N` runs them in N processes that share the GPU(s).
+The coordinator process schedules the units longest-first, is the only writer of the result
+CSVs, and stops all workers gracefully on the signals listed below. Each worker uses one torch
+CPU thread (`--threads-per-worker`). The results are bit-identical to `--workers 1
+--threads-per-worker 1`; CPU numerics depend on the thread count, so keep one thread per
+worker when extending a run that was computed that way (as `results/main` was).
+`jobs/run_parallel.sh <config> [workers] [stages]` is the SLURM job for this; it resubmits
+itself after a graceful stop. Worker logs go to `logs/<timestamp>_<job>_w<k>.log`.
+
+### Experiment configs
+
+* `configs/main_24.yaml` – extends `results/main` to all 24 datasets and adds the sequential
+  boosting ensembles `seq_none`, `seq_cka`, `seq_cos` (members trained one after another,
+  predecessors frozen, per-member early stopping, ensemble size chosen on validation data).
+  The finished studies and refits of `results/main` are kept.
+* `configs/compute_a.yaml`, `configs/compute_b.yaml` – compute-matched comparison. Every Stage 2
+  method gets the FLOPs (HPO + refit, measured with `torch.utils.flop_counter`) of the
+  unconstrained tuned ResNet (`mode: full`), or the fraction of them at which that ResNet
+  reaches 70% of its final validation improvement over the constant predictor
+  (`mode: threshold`). The Stage 1 backbone is copied from `backbone_source`, so run these after
+  the Stage 1 HPO of `results/main` has finished (they refuse to start otherwise). A trial
+  always completes its first epoch, so with very small budgets the spent FLOPs can exceed the
+  budget by up to one epoch of one trial.
+* `configs/small_1000.yaml`, `configs/small_5000.yaml` – the same procedure with the outer
+  training set of every fold subsampled to 1000 / 5000 rows (dataset variants
+  `name@n: {base: name, max_train_samples: n}`); the test folds keep their full size.
+
+### Migrating an older run directory
+
+Run directories created before the parallel version store all studies in one `optuna.db`.
+Convert them once (a backup copy of the run is made first):
+
+```sh
+uv run python -m src.scripts.split_optuna_db --run results/main
+```
+
+This copies every study to `optuna/<dataset>/fold<k>/<method>.db`, checks that the trials
+match, and renames the old file to `optuna.db.migrated`. The orchestrator refuses to open an
+unconverted run.
 
 `configs/smoke_config.yaml` runs the whole pipeline on the toy CSVs in `datasets/` in about
 half a minute on CPU.
@@ -110,8 +159,8 @@ half a minute on CPU.
 
 Re-run the same command. Everything under `results/<run_name>/` is resumable:
 
-* `optuna.db` – all studies (`<dataset>/fold<k>/<method>`); only missing trials are run and an
-  interrupted trial is re-run with the same parameters.
+* `optuna/<dataset>/fold<k>/<method>.db` – one SQLite file per study; only missing trials are
+  run and an interrupted trial is re-run with the same parameters.
 * `progress.csv` – finished refits, which are skipped.
 * `checkpoints/` – training state of an interrupted refit (every `checkpoint.every_n_epochs`).
 
@@ -135,7 +184,7 @@ uv run python -m src.scripts.purge_methods --run results/main \
     --methods ensemble_none sym_cka sym_cos sfo_cka sfo_cos
 ```
 
-This copies the run to `results/main.bak-<timestamp>`, deletes the methods' Optuna studies,
+This copies the run to `results/main.bak-<timestamp>`, deletes the methods' Optuna study files,
 result rows, best parameters, similarity matrices, models and checkpoints, and marks the run as
 using the current objective. `single_resnet` cannot be purged, since all Stage 2 methods depend
 on its backbone.
@@ -143,9 +192,14 @@ on its backbone.
 ### Outputs (`results/<run_name>/`)
 
 * `metrics.csv` – test metrics per dataset, fold, method and seed (accuracy, ROC-AUC, NLL or
-  RMSE, MAE, R²; plus `n_params`, `epochs`, `train_seconds`). Read it with
+  RMSE, MAE, R²; plus `n_params`, `epochs`, `train_seconds`). Refits of the current code also
+  record `train_flops`, `hpo_flops`, `total_flops`, `n_members` (sequential ensembles), the
+  calibration metrics `ece`, `brier`, `misclf_auroc` (classification), and the primary metric on
+  corrupted test features (`nll@noise0.1`, `rmse@miss0.3`, ...: Gaussian noise of 0.1 / 0.3
+  training standard deviations, or 10% / 30% of the values missing and imputed). Read it with
   `src.run_tools.resume.load_results`, which drops rows duplicated by a crash.
 * `diagnostics.csv` – staged ensemble performance and member output norms.
+* `extras.csv` – refits whose newer metrics have been added by `--stages extra`.
 * `<dataset>/best_params/`, `<dataset>/similarity/`, `<dataset>/splits.npz`, `config.yaml`.
 * `logs/<timestamp>_<SLURM job id or pid>.log` – copy of the console log of every invocation.
 
@@ -161,6 +215,15 @@ results, plus fold-level paired t-tests against the baselines), the cross-datase
 (Friedman with Iman–Davenport, Nemenyi critical difference, Wilcoxon signed-rank with Holm
 correction). CSVs go to `<run>/analysis/`, LaTeX tables to `documents/tables/` and critical
 difference diagrams to `documents/figures/`.
+
+It also writes the standardized comparison (`standardized.tex`, `effect_sizes.csv`,
+`pooled_tests.csv`): losses divided by the trivial predictor's loss (NLL by the class-prior
+entropy, RMSE by the target standard deviation) and pooled over all datasets, paired effect
+sizes, a Wilcoxon test and the Bayesian signed-rank test with a region of practical equivalence
+(`--rope`, default 0.01). Runs with the newer metrics additionally get `calibration.tex` and
+`robustness.tex`. For other runs use `--tag` to keep their tables apart, e.g.
+`--run results/compute_a --tag compute_a_` (methods missing on some dataset are left out, and
+the reference falls back to `resnet` when there is no Stage 1 ResNet).
 
 ### Debugging cluster runs
 

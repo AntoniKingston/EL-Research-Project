@@ -14,46 +14,45 @@
 \contentsline {section}{\numberline {4}Experimental Setup}{6}{section.4}%
 \contentsline {subsection}{\numberline {4.1}Datasets}{6}{subsection.4.1}%
 \contentsline {subsubsection}{\numberline {4.1.1}Classification Datasets}{6}{subsubsection.4.1.1}%
-\contentsline {subsubsection}{\numberline {4.1.2}Regression Datasets}{6}{subsubsection.4.1.2}%
-\contentsline {subsection}{\numberline {4.2}Preprocessing}{8}{subsection.4.2}%
+\contentsline {subsubsection}{\numberline {4.1.2}Regression Datasets}{7}{subsubsection.4.1.2}%
+\contentsline {subsection}{\numberline {4.2}Preprocessing}{7}{subsection.4.2}%
 \contentsline {subsection}{\numberline {4.3}Hyperparameters and Tuning Strategy}{8}{subsection.4.3}%
 \contentsline {subsubsection}{\numberline {4.3.1}Planned Algorithm Hyperparameters}{8}{subsubsection.4.3.1}%
-\contentsline {paragraph}{Batch Size Selection ($B$).}{9}{table.3}%
-\contentsline {subsubsection}{\numberline {4.3.2}Selection and Tuning Strategy}{9}{subsubsection.4.3.2}%
+\contentsline {paragraph}{Batch Size Selection ($B$).}{8}{table.3}%
+\contentsline {subsubsection}{\numberline {4.3.2}Selection and Tuning Strategy}{8}{subsubsection.4.3.2}%
 \contentsline {paragraph}{Pruning and Early Stopping.}{9}{Item.11}%
 \contentsline {subsection}{\numberline {4.4}Validation Procedure}{9}{subsection.4.4}%
-\contentsline {subsection}{\numberline {4.5}Evaluation Metrics}{10}{subsection.4.5}%
+\contentsline {subsection}{\numberline {4.5}Evaluation Metrics}{9}{subsection.4.5}%
 \contentsline {subsection}{\numberline {4.6}Results Aggregation and Statistical Analysis}{10}{subsection.4.6}%
 \contentsline {subsubsection}{\numberline {4.6.1}Approach to Aggregating Results}{10}{subsubsection.4.6.1}%
 \contentsline {paragraph}{1. Within-Dataset Aggregation (Capturing Accuracy and Stability).}{10}{subsubsection.4.6.1}%
 \contentsline {paragraph}{2. Cross-Dataset Aggregation.}{10}{equation.7}%
-\contentsline {subsubsection}{\numberline {4.6.2}Planned Statistical Tests}{11}{subsubsection.4.6.2}%
+\contentsline {subsubsection}{\numberline {4.6.2}Statistical Tests}{10}{subsubsection.4.6.2}%
 \contentsline {paragraph}{1. Omnibus Multi-Model Comparison (Friedman Test with Iman--Davenport Correction).}{11}{subsubsection.4.6.2}%
 \contentsline {paragraph}{2. Post-Hoc Comparisons and Critical Difference Diagrams.}{11}{equation.8}%
 \contentsline {paragraph}{3. Within-Dataset Hypothesis Testing.}{11}{equation.8}%
-\contentsline {subsection}{\numberline {4.7}Implementation and Computational Environment}{12}{subsection.4.7}%
-\contentsline {section}{\numberline {5}Deviations from the Initial Plan}{12}{section.5}%
-\contentsline {paragraph}{Evaluated methods.}{12}{section.5}%
+\contentsline {subsection}{\numberline {4.7}Implementation and Computational Environment}{11}{subsection.4.7}%
+\contentsline {section}{\numberline {5}Deviations from the Initial Plan}{11}{section.5}%
+\contentsline {paragraph}{Evaluated methods.}{11}{section.5}%
 \contentsline {paragraph}{Datasets.}{12}{section.5}%
-\contentsline {paragraph}{Preprocessing.}{13}{section.5}%
-\contentsline {paragraph}{Training configuration.}{13}{section.5}%
-\contentsline {paragraph}{Evaluation and reporting.}{13}{section.5}%
+\contentsline {paragraph}{Training configuration.}{12}{section.5}%
+\contentsline {paragraph}{Evaluation and reporting.}{12}{section.5}%
 \contentsline {section}{\numberline {6}Results and Statistical Analysis}{13}{section.6}%
-\contentsline {subsection}{\numberline {6.1}Per-Dataset Results}{14}{subsection.6.1}%
-\contentsline {subsection}{\numberline {6.2}Cross-Dataset Aggregation and Statistical Tests}{14}{subsection.6.2}%
+\contentsline {subsection}{\numberline {6.1}Per-Dataset Results}{13}{subsection.6.1}%
+\contentsline {subsection}{\numberline {6.2}Cross-Dataset Aggregation and Statistical Tests}{13}{subsection.6.2}%
 \contentsline {subsection}{\numberline {6.3}Ensemble Diagnostics, Stability and Cost}{15}{subsection.6.3}%
-\contentsline {section}{\numberline {7}Conclusions and Discussion}{18}{section.7}%
-\contentsline {subsection}{\numberline {7.1}Key Findings}{18}{subsection.7.1}%
-\contentsline {subsection}{\numberline {7.2}Explanation of Failures}{18}{subsection.7.2}%
-\contentsline {subsection}{\numberline {7.3}Limitations}{19}{subsection.7.3}%
-\contentsline {subsection}{\numberline {7.4}Future Work}{19}{subsection.7.4}%
-\contentsline {section}{\numberline {8}Reproducibility}{20}{section.8}%
-\contentsline {subsection}{\numberline {8.1}Reproducibility}{20}{subsection.8.1}%
-\contentsline {section}{\numberline {9}External Code and AI Usage Disclosure}{20}{section.9}%
-\contentsline {paragraph}{Planned Use and Modification of External Code.}{20}{section.9}%
-\contentsline {paragraph}{AI Usage Disclosure.}{21}{section.9}%
-\contentsline {section}{\numberline {A}Additional Results}{23}{appendix.A}%
-\contentsline {subsection}{\numberline {A.1}Secondary Metrics}{23}{subsection.A.1}%
-\contentsline {subsection}{\numberline {A.2}Statistical Tests}{25}{subsection.A.2}%
-\contentsline {subsection}{\numberline {A.3}Ensemble Diagnostics}{27}{subsection.A.3}%
-\contentsline {subsection}{\numberline {A.4}Stability, Cost and Selected Hyperparameters}{28}{subsection.A.4}%
+\contentsline {section}{\numberline {7}Conclusions and Discussion}{17}{section.7}%
+\contentsline {subsection}{\numberline {7.1}Key Findings}{17}{subsection.7.1}%
+\contentsline {subsection}{\numberline {7.2}Explanation of Failures}{17}{subsection.7.2}%
+\contentsline {subsection}{\numberline {7.3}Limitations}{18}{subsection.7.3}%
+\contentsline {subsection}{\numberline {7.4}Future Work}{18}{subsection.7.4}%
+\contentsline {section}{\numberline {8}Reproducibility}{19}{section.8}%
+\contentsline {subsection}{\numberline {8.1}Reproducibility}{19}{subsection.8.1}%
+\contentsline {section}{\numberline {9}External Code and AI Usage Disclosure}{19}{section.9}%
+\contentsline {paragraph}{Use and Modification of External Code.}{19}{section.9}%
+\contentsline {paragraph}{AI Usage Disclosure.}{20}{section.9}%
+\contentsline {section}{\numberline {A}Additional Results}{22}{appendix.A}%
+\contentsline {subsection}{\numberline {A.1}Secondary Metrics}{22}{subsection.A.1}%
+\contentsline {subsection}{\numberline {A.2}Statistical Tests}{24}{subsection.A.2}%
+\contentsline {subsection}{\numberline {A.3}Ensemble Diagnostics}{26}{subsection.A.3}%
+\contentsline {subsection}{\numberline {A.4}Stability, Cost and Selected Hyperparameters}{27}{subsection.A.4}%

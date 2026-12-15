@@ -32,6 +32,37 @@ def cka_matrix(Z: torch.Tensor, Z_ref: torch.Tensor) -> torch.Tensor:
 SIMILARITY_METRICS = {"cosine": cosine_similarity_matrix, "cka": cka_matrix}
 
 
+def pairwise_similarity(Z_a: torch.Tensor, Z_b: torch.Tensor, metric: str) -> torch.Tensor:
+    """Phi between two batch-centered latents of shape (B, d_a) and (B, d_b).
+
+    Linear CKA allows d_a != d_b; the squared functional cosine compares the k-th units and
+    therefore needs d_a == d_b.
+    """
+    if metric == "cka":
+        cross = (Z_a.T @ Z_b).pow(2).sum()
+        return cross / ((Z_a.T @ Z_a).norm() * (Z_b.T @ Z_b).norm() + EPS)
+    if metric == "cosine":
+        if Z_a.shape[1] != Z_b.shape[1]:
+            raise ValueError("cosine similarity needs equally wide latents")
+        num = (Z_a * Z_b).sum(dim=0)
+        den = Z_a.norm(dim=0) * Z_b.norm(dim=0) + EPS
+        return (num / den).pow(2).mean()
+    raise ValueError(f"Invalid similarity metric: {metric}")
+
+
+def similarity_matrix(latents: list[torch.Tensor], metric: str) -> torch.Tensor:
+    """(M, M) matrix of `pairwise_similarity` between batch-centered latents of any widths;
+    pairs that cannot be compared (cosine, different widths) are NaN."""
+    m = len(latents)
+    out = torch.full((m, m), float("nan"), dtype=latents[0].dtype)
+    for i in range(m):
+        for j in range(m):
+            if metric == "cosine" and latents[i].shape[1] != latents[j].shape[1]:
+                continue
+            out[i, j] = pairwise_similarity(latents[i], latents[j], metric).cpu()
+    return out
+
+
 class Ensemble(TabularModel):
     """Additive ensemble Y = f_1(X) + nu * sum_{m>=2} f_m(X) of independent Tabular ResNets.
 
@@ -105,6 +136,15 @@ class Ensemble(TabularModel):
         latents = [member.embed(x) for member in members]
         outputs = [member.head(z) for member, z in zip(members, latents, strict=True)]
         return torch.stack(latents), torch.stack(outputs)
+
+    @property
+    def active_member_weights(self) -> torch.Tensor:
+        return self.member_weights
+
+    def member_forward(self, x: torch.Tensor) -> tuple[list[torch.Tensor], torch.Tensor]:
+        """Penultimate latents (one per member) and member outputs (M, B, out)."""
+        latents, outputs = self._members_forward(x)
+        return list(latents), outputs
 
     def _combine(self, outputs: torch.Tensor) -> torch.Tensor:
         return torch.einsum("m,mbo->bo", self.member_weights, outputs)

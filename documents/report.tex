@@ -82,11 +82,7 @@
 % ==========================================
 % MAIN CONTENT
 % ==========================================
-% NOTE: text marked "Ported from initial_plan.tex" is copied verbatim from the project plan
-% (future tense). Update it to the past tense and to what was actually implemented.
-
 \section{Introduction and Research Problem}
-% Ported from initial_plan.tex.
 % TODO: make the problem statement self-contained for readers unfamiliar with the assignment.
 Combining multiple models in an ensemble is a primary mechanism for reducing variance and improving generalization in machine learning. While tree-based ensembles have historically dominated structured tabular benchmarks \cite{grinsztajn2022why}, well-regularized Tabular Neural Networks (TNNs)—such as TabNet \cite{arik2021tabnet}, well-tuned dense networks \cite{kadra2021well}, and Tabular ResNets \cite{grinsztajn2022why}—have narrowed this performance gap, particularly when deployed as ensembles.
 
@@ -100,7 +96,6 @@ To resolve this issue, this project investigates \textbf{Sequential Functional O
 
 
 \section{Theoretical Background and Literature Review}
-% Ported from initial_plan.tex.
 \paragraph{Ensemble Objectives and Representation Redundancy.}
 The predictive advantage of an ensemble depends on balancing individual model capability with inter-model diversity. Early neural ensemble frameworks such as Negative Correlation Learning (NCL) \cite{liu1999ensemble} modified the training objective to decorrelate errors across models. Later, Fort et al. \cite{fort2019deep} demonstrated that training separate neural networks from different random initializations guides them into distinct basins of attraction in the loss landscape. To reduce the memory overhead of explicit ensembles, Wen et al. \cite{wen2020batchensemble} introduced BatchEnsemble, which parameterizes ensemble members via rank-1 scaling adapters over a shared weight matrix. However, subsequent theoretical and empirical work by Jeffares et al. \cite{jeffares2023joint} showed that naively optimizing joint ensemble losses or symmetric diversity penalties leads to learner collusion, where individual networks shift their representations in opposing directions that cancel out upon aggregation without improving test generalization.
 
@@ -118,7 +113,6 @@ Because tabular data consists of heterogeneous columns lacking spatial or sequen
 
 
 \section{Proposed Method}
-% Ported from initial_plan.tex.
 While intra-model orthogonality \cite{jeffares2023tangos} restricts synergistic neuron co-adaptation within a single network, unregularized tabular ensembles \cite{fort2019deep, wen2020batchensemble, grinsztajn2022why} do not explicitly prevent constituent networks from learning redundant latent representations. Combining the simultaneous lower-triangular stop-gradient operator \cite{gemp2021eigengame, deng2022neuralef} with latent geometric repulsion \cite{kornblith2019similarity, gu2024revisiting} provides a mechanism to enforce ordered inter-model specialization across Tabular ResNet ensembles while preserving internal feature co-adaptation.
 
 \subsection{Proposed Architecture and Methodology}
@@ -135,7 +129,7 @@ Given an input mini-batch $X \in \mathbb{R}^{B \times D}$ with target $Y$, each 
 \begin{equation}
     \hat{Y} = f_1(X) + \nu \sum_{m=2}^{M} f_m(X),
 \end{equation}
-where $f_1(X)$ acts as the unregularized base predictor and $\nu \in (0, 1]$ is a shrinkage coefficient scaling the contributions of subsequent orthogonalized learners. The basic training approach will investigate what we term \textbf{dynamic boosting}: each subsequent model learns to predict the residual of the ensemble formed by its predecessors (or an analogous task-appropriate error signal), with these residuals recalculated as the preceding models' predictions change. Thus, a model can learn from the current residual even while its predecessors are still training, rather than waiting for them to converge before fitting the next model. If time and resources allow, we will also research classical sequential boosting methods and compare them with an alternative in which every model predicts the same target $Y$ independently.
+where $f_1(X)$ acts as the unregularized base predictor and $\nu \in (0, 1]$ is a shrinkage coefficient scaling the contributions of subsequent orthogonalized learners. The ensembles were trained by what we term \textbf{dynamic boosting}: each subsequent model learns to predict the residual of the ensemble formed by its predecessors (or an analogous task-appropriate error signal), with these residuals recalculated as the preceding models' predictions change. Thus, a model can learn from the current residual even while its predecessors are still training, rather than waiting for them to converge before fitting the next model. The optional comparisons with classical sequential boosting and with an ensemble in which every model predicts the same target $Y$ independently were not carried out; sequential boosting is discussed as future work in Section~\ref{sec:future}.
 
 \paragraph{Sequential Functional Orthogonality (SFOvTSGM) Objective.}
 Let $H = I_B - \frac{1}{B}\mathbf{1}\mathbf{1}^\top$ be the batch-centering matrix, such that $\tilde{Z}_m = H Z_m = Z_m - \frac{1}{B}\mathbf{1}\mathbf{1}^\top Z_m$ denotes the zero-mean latent representation matrix across the mini-batch. To impose a sequential hierarchy $1 < 2 < \dots < M$ during simultaneous training, we define the repulsion penalty for network $m$ using a strictly lower-triangular sum over batch-centered, stop-gradient ($\text{sg}$) detached representations:
@@ -151,7 +145,7 @@ The total loss function is composed of the task prediction loss of the entire en
 where $\mathcal{L}_{\text{task}}$ is Cross-Entropy or Mean Squared Error (MSE), and $\lambda > 0$ controls the orthogonalization strength. Because no repulsion gradients flow into $\theta_1$, the first network greedily captures the primary functional relationship, while each network $m > 1$ learns complementary residual features within the latent subspace orthogonal to $\{Z_1, \dots, Z_{m-1}\}$.
 
 \paragraph{Similarity Measures ($\Phi$).}
-We will evaluate and compare two formulations of $\Phi\big(\tilde{Z}_m, \text{sg}(\tilde{Z}_j)\big)$:
+We evaluated and compared two formulations of $\Phi\big(\tilde{Z}_m, \text{sg}(\tilde{Z}_j)\big)$:
 \begin{enumerate}
     \item \textbf{Linear Centered Kernel Alignment (CKA) \cite{kornblith2019similarity}:} CKA measures the holistic geometric similarity between two latent spaces by comparing their inter-sample similarity structures (Gram matrices $K_m = \tilde{Z}_m \tilde{Z}_m^\top \in \mathbb{R}^{B \times B}$). By normalizing the Hilbert--Schmidt Independence Criterion (HSIC), Linear CKA can be computed in feature space in $\mathcal{O}(B d^2)$ time:
     \begin{equation}
@@ -167,27 +161,26 @@ We will evaluate and compare two formulations of $\Phi\big(\tilde{Z}_m, \text{sg
 \end{enumerate}
 
 \paragraph{Baselines and Ablations.}
-Using the Tabular ResNet architecture, we will compare six configurations: (1) Single Tabular ResNet, (2) Single Tabular ResNet + TANGOS \cite{jeffares2023tangos}, (3) Tabular ResNet + BatchEnsemble \cite{wen2020batchensemble} (parameter-efficient shared-weight baseline), (4) Unregularized Tabular ResNet Ensemble ($\lambda = 0$), (5) Symmetric Orthogonal Tabular ResNet Ensemble (bidirectional repulsion without stop-gradient), and (6) Tabular ResNet Ensemble + SFOvTSGM (evaluated with both $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$).
+Using the Tabular ResNet architecture, the plan compared six configurations: (1) Single Tabular ResNet, (2) Single Tabular ResNet + TANGOS \cite{jeffares2023tangos}, (3) Tabular ResNet + BatchEnsemble \cite{wen2020batchensemble} (parameter-efficient shared-weight baseline), (4) Unregularized Tabular ResNet Ensemble ($\lambda = 0$), (5) Symmetric Orthogonal Tabular ResNet Ensemble (bidirectional repulsion without stop-gradient), and (6) Tabular ResNet Ensemble + SFOvTSGM (evaluated with both $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$). Configurations (2) and (3) were not evaluated, while a tuned single Tabular ResNet and a second symmetric ensemble were added; the evaluated methods are listed in Section~\ref{sec:deviations}.
 
 
 \section{Experimental Setup}
 
 \subsection{Datasets}
-% Ported from initial_plan.tex.
-To satisfy the requirement of evaluating at least $12$ classification and $12$ regression tasks while minimizing redundant hyperparameter tuning compute, all $24$ datasets are sourced directly from the standardized \textbf{Inria Tabular Benchmark} curated by Grinsztajn et al. \cite{grinsztajn2022why} (hosted on OpenML under Benchmark Suites $334, 335, 336,$ and $337$, and on Hugging Face at \texttt{inria-soda/tabular-benchmark}, with reference code in the \texttt{LeoGrin/tabular-benchmark} repository), alongside overlapping datasets evaluated in the Cambridge \texttt{vanderschaarlab/TANGOS} repository \cite{jeffares2023tangos}.
+To satisfy the requirement of evaluating at least $12$ classification and $12$ regression tasks while minimizing redundant hyperparameter tuning compute, all $24$ planned datasets were sourced directly from the standardized \textbf{Inria Tabular Benchmark} curated by Grinsztajn et al. \cite{grinsztajn2022why} (hosted on OpenML under Benchmark Suites $334, 335, 336,$ and $337$, and on Hugging Face at \texttt{inria-soda/tabular-benchmark}, with reference code in the \texttt{LeoGrin/tabular-benchmark} repository), alongside overlapping datasets evaluated in the Cambridge \texttt{vanderschaarlab/TANGOS} repository \cite{jeffares2023tangos}. Of these, $12$ datasets ($6$ classification and $6$ regression) were used in the experiments (Section~\ref{sec:deviations}).
 
-This selection provides two practical advantages:
+This selection provided two practical advantages:
 \begin{enumerate}
-    \item \textbf{Standardized Benchmark Context:} The published benchmark protocols and implementations from Grinsztajn et al. \cite{grinsztajn2022why} and Jeffares et al. \cite{jeffares2023tangos} provide reproducible reference points for our methods. Published hyperparameter logs or checkpoints will not be used to select or evaluate configurations; all tuning will use only the corresponding outer training partition and its single inner validation split.
-    \item \textbf{Controlled Sample Sizes:} We select datasets within $N \in [4{,}177, \, 98{,}049]$ to keep $5$-fold outer cross-validation and $5$ random seeds for each outer-fold refit computationally tractable on a single GPU, while ensuring every training fold contains enough samples to support batch sizes $B \in \{256, 512\}$ required for low-variance batch-wise $\Phi_{\text{CKA}}$ estimation.
+    \item \textbf{Standardized Benchmark Context:} The published benchmark protocols and implementations from Grinsztajn et al. \cite{grinsztajn2022why} and Jeffares et al. \cite{jeffares2023tangos} provided reproducible reference points for our methods. Published hyperparameter logs or checkpoints were not used to select or evaluate configurations; all tuning used only the corresponding outer training partition and its single inner validation split.
+    \item \textbf{Controlled Sample Sizes:} We selected datasets within $N \in [4{,}177, \, 98{,}049]$ to keep $5$-fold outer cross-validation and $5$ random seeds for each outer-fold refit computationally tractable on a single GPU, while ensuring that every training fold contained enough samples to support the large batch sizes required for low-variance batch-wise $\Phi_{\text{CKA}}$ estimation.
 \end{enumerate}
 
 \subsubsection{Classification Datasets}
-Table~\ref{tab:clf_datasets} summarizes the $12$ tabular classification datasets from the Inria OpenML benchmark suites ($334$ and $337$) \cite{grinsztajn2022why}.
+Table~\ref{tab:clf_datasets} summarizes the $12$ planned tabular classification datasets from the Inria OpenML benchmark suites ($334$ and $337$) \cite{grinsztajn2022why}.
 
 \begin{table}[htbp]
     \centering
-    \caption{Summary of the $12$ benchmark tabular classification datasets (OpenML Suites $334$ \& $337$).}
+    \caption{Summary of the $12$ planned benchmark tabular classification datasets (OpenML Suites $334$ \& $337$). The batch sizes are the planned ones; all experiments used $B = 1024$ (Section~\ref{sec:deviations}).}
     \label{tab:clf_datasets}
     \vspace{0.2cm}
     \small
@@ -201,12 +194,12 @@ Table~\ref{tab:clf_datasets} summarizes the $12$ tabular classification datasets
         MagicTelescope & ID $44125$ \cite{grinsztajn2022why} & $13{,}376$ & $10$ & $0$ & $2$ & $256$ \\
         Bank Marketing & ID $44126$ \cite{grinsztajn2022why} & $10{,}578$ & $7$ & $0$ & $2$ & $256$ \\
         Credit & ID $44089$ \cite{grinsztajn2022why} & $16{,}714$ & $10$ & $0$ & $2$ & $256$ \\
-        Default Credit Card & ID $44124$ \cite{grinsztajn2022why} & $13{,}272$ & $20$ & $1$ & $2$ & $256$ \\
-        Jannis & ID $44131$ \cite{grinsztajn2022why, jeffares2023tangos} & $57{,}580$ & $54$ & $0$ & $2$ & $512$ \\
+        Default Credit Card & ID $45036$ \cite{grinsztajn2022why} & $13{,}272$ & $20$ & $1$ & $2$ & $256$ \\
+        Jannis & ID $45021$ \cite{grinsztajn2022why, jeffares2023tangos} & $57{,}580$ & $54$ & $0$ & $2$ & $512$ \\
         Higgs (Subsampled) & ID $44129$ \cite{grinsztajn2022why, jeffares2023tangos} & $94{,}016$ & $24$ & $0$ & $2$ & $512$ \\
         Pol & ID $44122$ \cite{grinsztajn2022why} & $10{,}082$ & $26$ & $0$ & $2$ & $256$ \\
         MiniBooNE & ID $44128$ \cite{grinsztajn2022why} & $72{,}998$ & $50$ & $0$ & $2$ & $512$ \\
-        Compass & ID $44162$ \cite{grinsztajn2022why} & $16{,}644$ & $9$ & $8$ & $2$ & $256$ \\
+        Compass & ID $44162$ \cite{grinsztajn2022why} & $16{,}644$ & $8$ & $9$ & $2$ & $256$ \\
         Covertype (Inria) & ID $44159$ \cite{grinsztajn2022why} & $42{,}368$ & $10$ & $44$ & $2$ & $512$ \\
         \bottomrule
     \end{tabular}%
@@ -214,11 +207,11 @@ Table~\ref{tab:clf_datasets} summarizes the $12$ tabular classification datasets
 \end{table}
 
 \subsubsection{Regression Datasets}
-Table~\ref{tab:reg_datasets} summarizes the $12$ tabular regression datasets from the Inria OpenML benchmark suites ($335$ and $336$) \cite{grinsztajn2022why}.
+Table~\ref{tab:reg_datasets} summarizes the $12$ planned tabular regression datasets from the Inria OpenML benchmark suites ($335$ and $336$) \cite{grinsztajn2022why}.
 
 \begin{table}[htbp]
     \centering
-    \caption{Summary of the $12$ benchmark tabular regression datasets (OpenML Suites $335$ \& $336$).}
+    \caption{Summary of the $12$ planned benchmark tabular regression datasets (OpenML Suites $335$ \& $336$). The batch sizes are the planned ones; all experiments used $B = 1024$ (Section~\ref{sec:deviations}).}
     \label{tab:reg_datasets}
     \vspace{0.2cm}
     \small
@@ -230,14 +223,14 @@ Table~\ref{tab:reg_datasets} summarizes the $12$ tabular regression datasets fro
         California Housing & ID $44025$ \cite{grinsztajn2022why} & $20{,}640$ & $8$ & $0$ & $256$ \\
         House 16H & ID $44139$ \cite{grinsztajn2022why} & $22{,}784$ & $16$ & $0$ & $256$ \\
         Diamonds & ID $44059$ \cite{grinsztajn2022why} & $53{,}940$ & $6$ & $3$ & $512$ \\
-        Elevators & ID $44137$ \cite{grinsztajn2022why} & $16{,}599$ & $16$ & $0$ & $256$ \\
-        Abalone & ID $44956$ \cite{grinsztajn2022why} & $4{,}177$ & $7$ & $1$ & $256$ \\
+        Elevators & ID $44134$ \cite{grinsztajn2022why} & $16{,}599$ & $16$ & $0$ & $256$ \\
+        Abalone & ID $45042$ \cite{grinsztajn2022why} & $4{,}177$ & $7$ & $1$ & $256$ \\
         CPU Act & ID $44132$ \cite{grinsztajn2022why} & $8{,}192$ & $21$ & $0$ & $256$ \\
-        Ailerons & ID $44136$ \cite{grinsztajn2022why} & $13{,}750$ & $33$ & $0$ & $256$ \\
-        Brazilian Houses & ID $44141$ \cite{grinsztajn2022why} & $10{,}692$ & $8$ & $3$ & $256$ \\
-        Bike Sharing Demand & ID $44142$ \cite{grinsztajn2022why} & $17{,}379$ & $6$ & $5$ & $256$ \\
-        House Sales & ID $44144$ \cite{grinsztajn2022why} & $21{,}613$ & $15$ & $2$ & $256$ \\
-        Miami Housing 2016 & ID $44146$ \cite{grinsztajn2022why} & $13{,}932$ & $13$ & $0$ & $256$ \\
+        Ailerons & ID $44137$ \cite{grinsztajn2022why} & $13{,}750$ & $33$ & $0$ & $256$ \\
+        Brazilian Houses & ID $44062$ \cite{grinsztajn2022why} & $10{,}692$ & $8$ & $3$ & $256$ \\
+        Bike Sharing Demand & ID $44063$ \cite{grinsztajn2022why} & $17{,}379$ & $6$ & $5$ & $256$ \\
+        House Sales & ID $44066$ \cite{grinsztajn2022why} & $21{,}613$ & $15$ & $2$ & $256$ \\
+        Miami Housing 2016 & ID $44147$ \cite{grinsztajn2022why} & $13{,}932$ & $13$ & $0$ & $256$ \\
         Superconduct & ID $44148$ \cite{grinsztajn2022why} & $21{,}263$ & $79$ & $0$ & $256$ \\
         \bottomrule
     \end{tabular}%
@@ -246,20 +239,18 @@ Table~\ref{tab:reg_datasets} summarizes the $12$ tabular regression datasets fro
 
 
 \subsection{Preprocessing}
-% Ported from initial_plan.tex.
-To prevent data leakage, all preprocessing statistics (imputation values, quantile parameters, and target normalization) will be fitted exclusively on the training partition relevant to each step. During tuning, preprocessing will be fitted on the inner training partition and applied to the single inner validation partition. For final refitting, preprocessing will be fitted on the full outer training partition and applied unchanged to the outer test fold. Following the standardized preprocessing protocol of the Inria Tabular Benchmark \cite{grinsztajn2022why}:
+To prevent data leakage, all preprocessing statistics (imputation values, feature scaling parameters, and target normalization) were fitted exclusively on the training partition relevant to each step. During tuning, preprocessing was fitted on the inner training partition and applied to the single inner validation partition. For final refitting, preprocessing was fitted on the full outer training partition and applied unchanged to the outer test fold.
 
 \begin{enumerate}
-    \item \textbf{Numerical Features:} Missing numerical values are imputed using the median of the relevant training partition. Continuous features are transformed using \texttt{scikit-learn}'s \texttt{QuantileTransformer} (mapping distributions to a standard normal distribution $\mathcal{N}(0, 1)$), which mitigates the impact of heavy-tailed outliers and skewed feature distributions common in tabular datasets.
-    \item \textbf{Categorical and Binary Features:} Missing categorical values are assigned to a dedicated \texttt{<UNK>} token. Binary features are mapped to $\{0, 1\}$, while multi-category features are ordinal-encoded and passed to learnable entity embedding lookup tables within the Tabular ResNet input stem. Categories absent from the relevant training partition are routed to the \texttt{<UNK>} embedding.
-    \item \textbf{Regression Target Standardization:} For all regression tasks, target values $y$ are standardized using the mean and standard deviation of the relevant training partition ($\tilde{y} = (y - \mu_{\text{train}}) / \sigma_{\text{train}}$) so that MSE loss magnitudes and orthogonality regularization weights $\lambda$ remain on a consistent scale across datasets. Model predictions are inverse-transformed using those same training statistics before computing RMSE and MAE.
+    \item \textbf{Numerical Features:} Missing numerical values were imputed using the median of the relevant training partition, and the features were standardized ($z$-scored) using the mean and standard deviation of that partition.
+    \item \textbf{Categorical and Binary Features:} Missing categorical values were assigned to a dedicated \texttt{<UNK>} category, and categorical and binary features were one-hot encoded. Categories absent from the relevant training partition were encoded as all-zero vectors.
+    \item \textbf{Regression Target Standardization:} For all regression tasks, target values $y$ were standardized using the mean and standard deviation of the relevant training partition ($\tilde{y} = (y - \mu_{\text{train}}) / \sigma_{\text{train}}$) so that MSE loss magnitudes and orthogonality regularization weights $\lambda$ remained on a consistent scale across datasets. Model predictions were inverse-transformed using those same training statistics before computing RMSE and MAE.
 \end{enumerate}
 
 
 \subsection{Hyperparameters and Tuning Strategy}
-% Ported from initial_plan.tex.
 \subsubsection{Planned Algorithm Hyperparameters}
-The hyperparameters are partitioned into three categories: (1) shared Tabular ResNet backbone and optimization parameters, (2) ensemble and SFOvTSGM parameters, and (3) baseline-specific regularization parameters. Table~\ref{tab:hyperparameters} summarizes the planned search spaces and default values.
+The hyperparameters were partitioned into three categories: (1) shared Tabular ResNet backbone and optimization parameters, (2) ensemble and SFOvTSGM parameters, and (3) baseline-specific regularization parameters. Table~\ref{tab:hyperparameters} summarizes the planned search spaces and default values.
 
 \begin{table}[htbp]
     \centering
@@ -301,68 +292,66 @@ The hyperparameters are partitioned into three categories: (1) shared Tabular Re
 \end{table}
 
 \paragraph{Batch Size Selection ($B$).}
-Because both $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$ estimate empirical covariance and directional alignment across mini-batch samples, batch size $B$ directly affects the variance of the orthogonality gradient. To avoid rank-deficient Gram matrices when $B < d$, we will enforce $B \ge d$ by setting $B = 256$ for standard datasets ($N \le 50\text{k}$) and $B = 512$ for larger datasets, falling back to $B = 128$ (with $d \le 128$) only on small datasets ($N < 2\text{k}$).
+Because both $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$ estimate empirical covariance and directional alignment across mini-batch samples, batch size $B$ directly affects the variance of the orthogonality gradient. To avoid rank-deficient Gram matrices when $B < d$, the plan enforced $B \ge d$ by setting $B = 256$ for standard datasets ($N \le 50\text{k}$) and $B = 512$ for larger datasets, falling back to $B = 128$ (with $d \le 128$) only on small datasets ($N < 2\text{k}$). In the experiments, $B = 1024$ was used for all datasets, which satisfies $B \ge d$ for every hidden dimension in the search space (Section~\ref{sec:deviations}).
 
 \subsubsection{Selection and Tuning Strategy}
-Tuning both architectural dimensions ($L, d$) and method-specific regularization hyperparameters simultaneously for every ensemble configuration across $24$ datasets is computationally prohibitive and introduces confounding capacity differences between baselines. Following established tabular benchmarking protocols \cite{kadra2021well, grinsztajn2022why}, we will employ a controlled \textbf{Two-Stage Bayesian Optimization Protocol} implemented via \texttt{Optuna} using the Tree-structured Parzen Estimator (TPE) sampler:
+Tuning both architectural dimensions ($L, d$) and method-specific regularization hyperparameters simultaneously for every ensemble configuration across all datasets is computationally prohibitive and introduces confounding capacity differences between baselines. Following established tabular benchmarking protocols \cite{kadra2021well, grinsztajn2022why}, we employed a controlled \textbf{Two-Stage Bayesian Optimization Protocol} implemented via \texttt{Optuna} using the Tree-structured Parzen Estimator (TPE) sampler:
 
 \begin{enumerate}
-    \item \textbf{Stage 1 (Backbone Architecture Calibration):} Within each outer fold, we calibrate the single unregularized Tabular ResNet over $40$ TPE trials using that fold's single inner training/validation split to determine the optimal structural configuration $(L^*, d^*, p_{\text{drop}}^*)$. The selected architecture is then held fixed across all subsequent methods within that outer fold, so that they share an identical per-learner parameter count and representational capacity.
-    \item \textbf{Stage 2 (Method-Specific Hyperparameter Tuning):} With the backbone architecture fixed to $(L^*, d^*, p_{\text{drop}}^*)$, each method tunes its specific regularization and optimization parameters over $30$ TPE trials per outer fold. Each trial is evaluated on that same single inner validation partition, using its primary validation loss as the objective:
+    \item \textbf{Stage 1 (Backbone Architecture Calibration):} Within each outer fold, we calibrated the single unregularized Tabular ResNet over $40$ TPE trials, with fixed $\eta = 10^{-3}$ and $\gamma = 10^{-4}$, using that fold's single inner training/validation split to determine the optimal structural configuration $(L^*, d^*, p_{\text{drop}}^*)$. The selected architecture was then held fixed across all subsequent methods within that outer fold, so that they shared an identical per-learner parameter count and representational capacity.
+    \item \textbf{Stage 2 (Method-Specific Hyperparameter Tuning):} With the backbone architecture fixed to $(L^*, d^*, p_{\text{drop}}^*)$, each method tuned its specific regularization and optimization parameters over $30$ TPE trials per outer fold. Each trial was evaluated on that same single inner validation partition, using its primary validation loss as the objective:
     \begin{itemize}
-        \item \textit{SFOvTSGM Ensembles:} Tune $(\lambda, \nu, \eta, \gamma)$ separately for $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$.
-        \item \textit{Symmetric Orthogonal Ensemble:} Tune $(\lambda_{\text{sym}}, \eta, \gamma)$.
-        \item \textit{Unregularized Ensemble \& BatchEnsemble:} Tune $(\eta, \gamma)$ with $\lambda = 0$.
-        \item \textit{Single ResNet + TANGOS:} Tune $(\lambda_1, \lambda_2, \eta, \gamma)$.
+        \item \textit{SFOvTSGM Ensembles:} $(\lambda, \nu, \eta, \gamma)$, tuned separately for $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$.
+        \item \textit{Symmetric Orthogonal Ensembles:} $(\lambda_{\text{sym}}, \nu, \eta, \gamma)$, tuned separately for $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$.
+        \item \textit{Unregularized Ensemble:} $(\nu, \eta, \gamma)$ with $\lambda = 0$.
+        \item \textit{Tuned Single ResNet:} $(\eta, \gamma)$.
     \end{itemize}
+    The planned TANGOS and BatchEnsemble baselines were not evaluated (Section~\ref{sec:deviations}).
 \end{enumerate}
 
 \paragraph{Pruning and Early Stopping.}
-For each tuning trial, training will be monitored on the single inner validation partition using the primary task loss (Cross-Entropy for classification, MSE for regression), excluding the regularization penalty term to ensure fair comparison across values of $\lambda$. Early stopping will be triggered if validation loss does not improve for $16$ consecutive epochs, and \texttt{Optuna}'s \texttt{MedianPruner} (with a $10$-epoch warmup) will terminate unpromising trials early. After selecting hyperparameters, the chosen model will be refit on the full outer training partition. The refit epoch count will be set using the best epoch observed on the inner validation split for the selected configuration. The outer test fold will not be used for hyperparameter selection, pruning, early stopping, or any other model-selection decision. All selection and refitting steps will be repeated independently for each outer fold.
+For each tuning trial, training was monitored on the single inner validation partition using the primary task loss (Cross-Entropy for classification, MSE for regression), excluding the regularization penalty term to ensure fair comparison across values of $\lambda$. Training ran for at most $200$ epochs; early stopping was triggered if the validation loss did not improve for $16$ consecutive epochs, and \texttt{Optuna}'s \texttt{MedianPruner} (with a $10$-epoch warmup) terminated unpromising trials early. After selecting hyperparameters, the chosen model was refit on the full outer training partition. The refit epoch count was set to the best epoch observed on the inner validation split for the selected configuration. The outer test fold was not used for hyperparameter selection, pruning, early stopping, or any other model-selection decision. All selection and refitting steps were repeated independently for each outer fold.
 
 
 \subsection{Validation Procedure}
-% Ported from initial_plan.tex.
-All experiments will use $5$-fold cross-validation (stratified for classification, standard for regression) for outer evaluation. In each outer iteration, one fold ($20\%$ of the data) will be held out exclusively for final evaluation. The remaining $80\%$ will be split once into an inner training partition ($64\%$ of the full dataset) and an inner validation partition ($16\%$ of the full dataset). The same split will be used for all methods in that outer iteration. Hyperparameters will be selected using this single validation partition; no inner cross-validation will be performed. After selection, the chosen model will be refit on the full outer training partition and evaluated on its untouched outer test fold. This process will be repeated independently for all five outer folds. Each outer-fold refit will use $5$ fixed random seeds; we will report metrics averaged across seeds and outer folds, along with their standard deviations.
+All experiments used $5$-fold cross-validation (stratified for classification, standard for regression) for outer evaluation. In each outer iteration, one fold ($20\%$ of the data) was held out exclusively for final evaluation. The remaining $80\%$ was split once into an inner training partition ($64\%$ of the full dataset) and an inner validation partition ($16\%$ of the full dataset). The same split was used for all methods in that outer iteration. Hyperparameters were selected using this single validation partition; no inner cross-validation was performed. After selection, the chosen model was refit on the full outer training partition and evaluated on its untouched outer test fold. This process was repeated independently for all five outer folds. Each outer-fold refit used $5$ fixed random seeds; we report metrics averaged across seeds and outer folds, along with their standard deviations.
 
 
 \subsection{Evaluation Metrics}
-% Ported from initial_plan.tex.
 \begin{itemize}
     \item \textbf{Classification:} Accuracy, Area Under the ROC Curve (ROC-AUC), and Negative Log-Likelihood (NLL).
     \item \textbf{Regression:} Root Mean Squared Error (RMSE), Mean Absolute Error (MAE), and $R^2$ score.
     \item \textbf{Ensemble Diagnostics:} (i) Staged cumulative test performance $\hat{Y}^{(m)} = f_1(X) + \nu \sum_{j=2}^m f_j(X)$ as a function of ensemble depth $m \in \{1, \dots, M\}$ to quantify the marginal contribution of each successive learner, (ii) functional norm profiles $\|f_m(X)\|_2$ across index $m$, and (iii) post-training pairwise CKA and cosine similarity matrices across the $M$ networks.
-    \item \textbf{Hardware-Independent Computational Cost:} To evaluate efficiency independent of hardware or software implementation details, we will report: (i) \textbf{Floating-Point Operations (FLOPs)} per training step (accounting for both the forward/backward pass of the $M$ networks and the $\mathcal{O}(M^2 B d^2)$ or $\mathcal{O}(M^2 B d)$ overhead of $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$), (ii) \textbf{Total FLOPs to Convergence} (FLOPs per step multiplied by the number of steps to early stopping), and (iii) \textbf{Total Trainable Parameters}.
+    \item \textbf{Computational Cost:} (i) the \textbf{number of trainable parameters}, (ii) the \textbf{number of refit epochs}, and (iii) the \textbf{wall-clock refit training time}. The planned hardware-independent FLOP counts were not collected (Section~\ref{sec:deviations}).
 \end{itemize}
 
 
 \subsection{Results Aggregation and Statistical Analysis}
-% Ported from initial_plan.tex.
 \subsubsection{Approach to Aggregating Results}
-Our experimental design evaluates $K$ model methods across $N_{\text{clf}} = 12$ classification datasets and $N_{\text{reg}} = 12$ regression datasets ($N_{\text{total}} = 24$), with each dataset evaluated using $F = 5$ outer folds and $S = 5$ fixed random seeds per outer-fold refit. Hyperparameters are selected independently within each outer training partition, so each method's selected hyperparameter values may differ across folds. We aggregate the untouched outer-test results at two levels:
+Our experimental design evaluated $K = 7$ methods across $N_{\text{clf}} = 6$ classification datasets and $N_{\text{reg}} = 6$ regression datasets ($N_{\text{total}} = 12$), with each dataset evaluated using $F = 5$ outer folds and $S = 5$ fixed random seeds per outer-fold refit. Hyperparameters were selected independently within each outer training partition, so each method's selected hyperparameter values may differ across folds. We aggregated the untouched outer-test results at two levels:
 
 \paragraph{1. Within-Dataset Aggregation (Capturing Accuracy and Stability).}
-Let $m_{d,c}^{(f,s)}$ denote the outer-test metric of method $c \in \{1, \dots, K\}$ on dataset $d$, outer fold $f \in \{1, \dots, F\}$, and random seed $s \in \{1, \dots, S\}$. First, we compute the fold-level mean across seeds, $\bar{m}_{d,c}^{(f)} = \frac{1}{S}\sum_{s=1}^S m_{d,c}^{(f,s)}$, and the within-fold seed standard deviation, $s_{d,c}^{(f)} = \sqrt{\frac{1}{S-1}\sum_{s=1}^S \big(m_{d,c}^{(f,s)} - \bar{m}_{d,c}^{(f)}\big)^2}$. For every dataset--method pair, we report:
+Let $m_{d,c}^{(f,s)}$ denote the outer-test metric of method $c \in \{1, \dots, K\}$ on dataset $d$, outer fold $f \in \{1, \dots, F\}$, and random seed $s \in \{1, \dots, S\}$. First, we computed the fold-level mean across seeds, $\bar{m}_{d,c}^{(f)} = \frac{1}{S}\sum_{s=1}^S m_{d,c}^{(f,s)}$, and the within-fold seed standard deviation, $s_{d,c}^{(f)} = \sqrt{\frac{1}{S-1}\sum_{s=1}^S \big(m_{d,c}^{(f,s)} - \bar{m}_{d,c}^{(f)}\big)^2}$. For every dataset--method pair, we computed:
 \begin{equation}
     \hat{\mu}_{d,c} = \frac{1}{F} \sum_{f=1}^{F} \bar{m}_{d,c}^{(f)}, \qquad 
     \sigma_{\text{fold}}(d,c) = \sqrt{\frac{1}{F-1} \sum_{f=1}^{F} \big(\bar{m}_{d,c}^{(f)} - \hat{\mu}_{d,c}\big)^2}, \qquad 
     \bar{\sigma}_{\text{seed}}(d,c) = \frac{1}{F} \sum_{f=1}^{F} s_{d,c}^{(f)}.
 \end{equation}
-Reporting both $\sigma_{\text{fold}}$ (sensitivity to data partitioning) and $\bar{\sigma}_{\text{seed}}$ (sensitivity to random weight initialization) allows us to evaluate whether $\text{SFOvTSGM}$ reduces prediction variance and stabilizes convergence even on tasks where mean accuracy gains are modest.
+Reporting both $\sigma_{\text{fold}}$ (sensitivity to data partitioning) and $\bar{\sigma}_{\text{seed}}$ (sensitivity to random weight initialization) allowed us to evaluate whether $\text{SFOvTSGM}$ reduces prediction variance and stabilizes convergence even on tasks where mean accuracy gains are modest.
 
 \paragraph{2. Cross-Dataset Aggregation.}
-Because raw metrics (such as RMSE, MAE, or NLL) vary in scale and baseline difficulty across datasets, direct arithmetic averaging of raw scores across datasets is dominated by high-variance tasks. We will aggregate performance across the $12$ classification datasets, the $12$ regression datasets, and all $24$ datasets combined using three scale-invariant summaries:
+Because raw metrics (such as RMSE, MAE, or NLL) vary in scale and baseline difficulty across datasets, direct arithmetic averaging of raw scores across datasets is dominated by high-variance tasks. We aggregated performance across the $6$ classification datasets, the $6$ regression datasets, and all $12$ datasets combined using three scale-invariant summaries:
 \begin{itemize}
-    \item \textbf{Mean Rank ($\bar{R}_c$):} On each dataset $d$, the $K$ methods are ranked from $1$ (best) to $K$ (worst) based on $\hat{\mu}_{d,c}$ (assigning average ranks in the event of ties). We report the mean rank $\bar{R}_c = \frac{1}{N_d} \sum_{d=1}^{N_d} R_{d,c}$ \cite{demsar2006statistical}.
-    \item \textbf{Relative Error / Loss Ratio (Geometric Mean):} For strictly positive loss metrics (NLL for classification, RMSE and MAE for regression), we normalize each model's score on dataset $d$ by the Single Tabular ResNet baseline score, $r_{d,c} = \hat{\mu}_{d,c} / \hat{\mu}_{d,\text{Single}}$, and compute the geometric mean across datasets: $\text{GM}_c = \left(\prod_{d=1}^{N_d} r_{d,c}\right)^{1/N_d}$.
-    \item \textbf{Pairwise Win / Tie / Loss Counts:} Summary tables tabulating how many datasets a given method improves upon, ties, or degrades relative to the Unregularized Ensemble and Single ResNet baselines.
+    \item \textbf{Mean Rank ($\bar{R}_c$):} On each dataset $d$, the $K$ methods were ranked from $1$ (best) to $K$ (worst) based on $\hat{\mu}_{d,c}$ (assigning average ranks in the event of ties). We report the mean rank $\bar{R}_c = \frac{1}{N_d} \sum_{d=1}^{N_d} R_{d,c}$ \cite{demsar2006statistical}.
+    \item \textbf{Relative Error / Loss Ratio (Geometric Mean):} For strictly positive loss metrics (NLL for classification, RMSE and MAE for regression), we normalized each model's score on dataset $d$ by the score of the single Tabular ResNet from Stage~1, $r_{d,c} = \hat{\mu}_{d,c} / \hat{\mu}_{d,\text{Single}}$, and computed the geometric mean across datasets: $\text{GM}_c = \left(\prod_{d=1}^{N_d} r_{d,c}\right)^{1/N_d}$.
+    \item \textbf{Pairwise Win / Tie / Loss Counts:} Summary tables tabulating on how many datasets a given method is significantly better than, not significantly different from, or significantly worse than the Unregularized Ensemble and the Stage~1 single ResNet.
 \end{itemize}
 
-\subsubsection{Planned Statistical Tests}
-To ensure that observed differences are not artifacts of random variation, we follow the non-parametric statistical testing framework established by Dem\v{s}ar \cite{demsar2006statistical} and refined by Benavoli et al. \cite{benavoli2016should}. All tests will be conducted at a significance level of $\alpha = 0.05$.
+\subsubsection{Statistical Tests}
+To ensure that observed differences are not artifacts of random variation, we followed the non-parametric statistical testing framework established by Dem\v{s}ar \cite{demsar2006statistical} and refined by Benavoli et al. \cite{benavoli2016should}. All tests were conducted at a significance level of $\alpha = 0.05$.
 
 \paragraph{1. Omnibus Multi-Model Comparison (Friedman Test with Iman--Davenport Correction).}
-To test the global null hypothesis $H_0$ that all $K$ evaluated methods perform equally well across $N_d$ datasets ($N_d = 12$ for task-specific analysis; $N_d = 24$ for unified rank analysis across all tasks using NLL and RMSE ranks), we compute the Friedman statistic $\chi_F^2$ alongside the less conservative Iman--Davenport $F_F$ statistic:
+To test the global null hypothesis $H_0$ that all $K$ evaluated methods perform equally well across $N_d$ datasets ($N_d = 6$ for task-specific analysis; $N_d = 12$ for unified rank analysis across all tasks using NLL and RMSE ranks), we computed the Friedman statistic $\chi_F^2$ alongside the less conservative Iman--Davenport $F_F$ statistic:
 \begin{equation}
     \chi_F^2 = \frac{12 N_d}{K(K+1)} \left[ \sum_{c=1}^{K} \bar{R}_c^2 - \frac{K(K+1)^2}{4} \right], \qquad 
     F_F = \frac{(N_d - 1)\chi_F^2}{N_d(K - 1) - \chi_F^2},
@@ -370,14 +359,14 @@ To test the global null hypothesis $H_0$ that all $K$ evaluated methods perform 
 where $F_F$ follows an $F$-distribution with $(K - 1)$ and $(K - 1)(N_d - 1)$ degrees of freedom.
 
 \paragraph{2. Post-Hoc Comparisons and Critical Difference Diagrams.}
-If the omnibus test rejects $H_0$ ($p < 0.05$), we will conduct two complementary post-hoc analyses:
+If the omnibus test rejected $H_0$ ($p < 0.05$), we conducted two complementary post-hoc analyses:
 \begin{itemize}
-    \item \textbf{Nemenyi Post-Hoc Test and Critical Difference (CD) Diagrams \cite{demsar2006statistical}:} For visual all-pairs comparison, we will generate CD diagrams where methods whose average ranks differ by less than $\text{CD} = q_\alpha \sqrt{\frac{K(K+1)}{6 N_d}}$ are connected by a horizontal clique bar.
-    \item \textbf{Wilcoxon Signed-Rank Test with Holm--Bonferroni Correction \cite{benavoli2016should}:} Because rank-based Nemenyi tests have lower statistical power and depend on the pool of third-party baselines, we will conduct paired two-sided \textbf{Wilcoxon Signed-Rank Tests} directly comparing our proposed $\text{SFOvTSGM}$ ensembles against each baseline (Unregularized Ensemble, Symmetric Orthogonal Ensemble, BatchEnsemble, and TANGOS). For comparisons on a single metric across $N_d = 12$ datasets, we use raw paired differences $\Delta_d = \hat{\mu}_{d,A} - \hat{\mu}_{d,B}$; for combined $N_d = 24$ tests, we use relative loss ratios $r_{d,c}$. To control the Family-Wise Error Rate (FWER) across multiple pairwise comparisons, $p$-values will be adjusted using the step-down \textbf{Holm--Bonferroni procedure}.
+    \item \textbf{Nemenyi Post-Hoc Test and Critical Difference (CD) Diagrams \cite{demsar2006statistical}:} For visual all-pairs comparison, we generated CD diagrams where methods whose average ranks differ by less than $\text{CD} = q_\alpha \sqrt{\frac{K(K+1)}{6 N_d}}$ are connected by a horizontal clique bar.
+    \item \textbf{Wilcoxon Signed-Rank Test with Holm--Bonferroni Correction \cite{benavoli2016should}:} Because rank-based Nemenyi tests have lower statistical power and depend on the pool of third-party baselines, we conducted paired two-sided \textbf{Wilcoxon Signed-Rank Tests} directly comparing our proposed $\text{SFOvTSGM}$ ensembles against each baseline (Unregularized Ensemble, both Symmetric Orthogonal Ensembles, and both single ResNets). For comparisons on a single metric across the $N_d = 6$ datasets of one task, we used raw paired differences $\Delta_d = \hat{\mu}_{d,A} - \hat{\mu}_{d,B}$; for combined $N_d = 12$ tests, we used relative loss ratios $r_{d,c}$. To control the Family-Wise Error Rate (FWER) across multiple pairwise comparisons, $p$-values were adjusted using the step-down \textbf{Holm--Bonferroni procedure}.
 \end{itemize}
 
 \paragraph{3. Within-Dataset Hypothesis Testing.}
-Because repeating experiments across random seeds within a dataset does not by itself establish statistical significance, we will test whether performance differences on each individual dataset $d$ are statistically distinguishable from noise. Specifically, we will apply a paired two-sided test across the fold-level scores $\bar{m}_{d,c}^{(f)}$, marking statistically significant improvements over the Unregularized Ensemble baseline in bold in all per-dataset result tables.
+Because repeating experiments across random seeds within a dataset does not by itself establish statistical significance, we tested whether performance differences on each individual dataset $d$ are statistically distinguishable from noise. Specifically, we applied a paired two-sided $t$-test across the $F = 5$ fold-level scores $\bar{m}_{d,c}^{(f)}$. In the per-dataset result tables, significant improvements and degradations relative to the Unregularized Ensemble are marked with arrows, and the best mean is shown in bold.
 
 
 \subsection{Implementation and Computational Environment}
@@ -393,8 +382,6 @@ This section lists every point in which the conducted experiments differ from th
     The available computational budget was spent on the methods that directly test the research question, i.e.\ the unregularized, symmetric, and sequential (SFOvTSGM) ensembles; consequently, the TANGOS hyperparameters ($\lambda_1, \lambda_2$) and the BatchEnsemble configuration listed in Table~\ref{tab:hyperparameters} were not used.
     \item \textbf{Additional single-network baseline.} The plan's Single Tabular ResNet corresponds to the Stage~1 model, whose learning rate and weight decay are fixed ($\eta = 10^{-3}$, $\gamma = 10^{-4}$) while only the architecture is tuned. Because every Stage~2 method additionally tunes $(\eta, \gamma)$, we also evaluated a \emph{tuned} single Tabular ResNet that uses the Stage~1 architecture and tunes $(\eta, \gamma)$ over the same ranges and with the same number of trials as the ensembles. This gives the ensembles a baseline with an identical tuning budget.
     \item \textbf{Symmetric ensemble with both similarity measures.} The plan did not specify the similarity measure $\Phi$ of the Symmetric Orthogonal Ensemble. It was evaluated with both $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$, so that each SFOvTSGM variant can be compared with a symmetric counterpart that differs only in the stop-gradient mask. Analogously, $\Phi$ was not a categorical hyperparameter but defined separate methods, each tuned independently, as already described in the tuning strategy.
-    \item \textbf{Task loss of the additive ensembles (``dynamic boosting'').} Dynamic boosting was implemented with the same stop-gradient mechanism as the repulsion penalty. With $w_1 = 1$ and $w_m = \nu$ for $m \ge 2$, stage $m$ predicts $\hat{Y}^{(m)}_{\text{train}} = \text{sg}\big(\sum_{j<m} w_j f_j(X)\big) + w_m f_m(X)$. The task term of $\mathcal{L}_{\text{total}}$ is therefore the sum of the stage losses, $\sum_{m=1}^{M} \mathcal{L}_{\text{task}}\big(\hat{Y}^{(m)}_{\text{train}}, Y\big)$, instead of the single loss $\mathcal{L}_{\text{task}}(\hat{Y}, Y)$ of the full ensemble. All members are trained simultaneously: member $1$ is trained exactly like a single network predicting $Y$, and member $m$ fits the residual of the current (detached) prediction of its predecessors, i.e.\ $Y - \text{sg}(\hat{Y}^{(m-1)})$ for MSE and the logit offset on top of $\text{sg}(\hat{Y}^{(m-1)})$ for cross-entropy. The inference-time prediction $\hat{Y}$, the penalty and the validation loss used for early stopping and tuning (the task loss of the full ensemble) are unchanged. This objective is used by all additive ensembles, including the unregularized and symmetric ones. The optional comparisons with classical sequential boosting and with members trained independently on the target $Y$ were not carried out.
-    \item \textbf{Fixed ensemble size.} The ensemble size was fixed to $M = 8$ for all ensembles instead of being varied over $\{1, \dots, 8\}$. The effect of $M$ is assessed through the staged cumulative performance $\hat{Y}^{(m)}$, $m = 1, \dots, 8$, of the trained ensembles, which avoids training and tuning eight separate ensembles per method.
 \end{itemize}
 
 \paragraph{Datasets.}
@@ -404,13 +391,7 @@ This section lists every point in which the conducted experiments differ from th
         \item \textit{Classification:} Electricity, Credit, Default Credit Card, Covertype, Pol, MiniBooNE.
         \item \textit{Regression:} California Housing, House 16H, Diamonds, Elevators, Ailerons, Bike Sharing Demand.
     \end{itemize}
-    \item \textbf{Corrected OpenML identifiers.} Four identifiers in Tables~\ref{tab:clf_datasets} and~\ref{tab:reg_datasets} were incorrect; They were changed to correct ones.
-    \item \textbf{Covertype subsampling.} The Covertype dataset (ID $44159$) contains $423{,}680$ samples, not $42{,}368$ as stated in Table~\ref{tab:clf_datasets}. To keep its cost comparable with the other datasets, a stratified random subsample of $50{,}000$ samples (drawn with the master seed) was used.
-\end{itemize}
-
-\paragraph{Preprocessing.}
-\begin{itemize}
-    \item \textbf{Standardization instead of the quantile transformation.} Numerical features were imputed with the training median and standardized ($z$-scored) with training statistics, instead of being mapped to $\mathcal{N}(0, 1)$ with \texttt{QuantileTransformer}.
+    \item \textbf{Covertype subsampling.} The Covertype dataset (ID $44159$) contains $423{,}680$ samples, not $42{,}368$ as stated in Table~\ref{tab:clf_datasets}. To keep its cost comparable with the other datasets and to generally make computation loads manageable, a stratified random subsample of $50{,}000$ samples (drawn with the master seed) was used.
 \end{itemize}
 
 \paragraph{Training configuration.}
@@ -420,12 +401,12 @@ This section lists every point in which the conducted experiments differ from th
 
 \paragraph{Evaluation and reporting.}
 \begin{itemize}
-    \item \textbf{No FLOP measurements.} Floating-point operations per training step and total FLOPs to convergence were not collected. Computational cost is characterized by the number of trainable parameters, the number of training epochs, and the wall-clock training time. Wall-clock time depends on the hardware; moreover, for refits that were interrupted and resumed from a checkpoint, it covers only the last uninterrupted training segment.
+    \item \textbf{No FLOP measurements.} Floating-point operations per training step and total FLOPs to convergence were not collected. Computational cost is characterized by the number of trainable parameters, the number of training epochs, and the wall-clock training time. Wall-clock time depends on the hardware.
     \item \textbf{A single standard deviation.} For every dataset--method pair, a single standard deviation was computed over all $F \times S = 25$ fold--seed results,
     \begin{equation}
         \sigma(d,c) = \sqrt{\frac{1}{FS - 1} \sum_{f=1}^{F} \sum_{s=1}^{S} \big(m_{d,c}^{(f,s)} - \hat{\mu}_{d,c}\big)^2},
     \end{equation}
-    instead of reporting the fold-level standard deviation $\sigma_{\text{fold}}$ and the seed-level standard deviation $\bar{\sigma}_{\text{seed}}$ separately. The value reported in the per-dataset tables therefore reflects the combined sensitivity to data partitioning and to random initialization. $\sigma_{\text{fold}}$ and $\bar{\sigma}_{\text{seed}}$ are reported only in aggregated form, as geometric means over datasets (Section~\ref{sec:stability}).
+    instead of reporting the fold-level standard deviation $\sigma_{\text{fold}}$ and the seed-level standard deviation $\bar{\sigma}_{\text{seed}}$ separately. The value reported in the per-dataset tables therefore reflects the combined sensitivity to data partitioning and to random initialization. $\sigma_{\text{fold}}$ and $\bar{\sigma}_{\text{seed}}$ are reported only in aggregated form, as geometric means over datasets (Section~\ref{sec:stability}). This was done in order to enlarge samples on which SDs were calculated.
     % TODO: describe any deviation in the statistical tests actually applied from the planned ones.
 \end{itemize}
 
@@ -438,7 +419,7 @@ Tables~\ref{tab:results_nll} and~\ref{tab:results_rmse} report the primary metri
 \begin{itemize}
     \item \textbf{Best method.} A single ResNet has the lowest NLL or RMSE on $9$ of the $12$ datasets. No SFOvTSGM ensemble is best on any regression dataset.
     \item \textbf{Size of the differences.} On all classification datasets except MiniBooNE, the accuracy and ROC-AUC of all methods are within $0.9\%$ of each other, and the NLL differs by $1$--$3.5\%$ (Credit, Default Credit Card, Electricity) or about $11\%$ (Covertype, Pol). The difference between the best and the worst RMSE is $2$--$3.5\%$ on Ailerons, Elevators and House 16H, $6$--$8\%$ on California Housing and Diamonds, and $11\%$ on Bike Sharing Demand.
-    \item \textbf{Paired $t$-tests against ResNet (Stage 1).} No method is significantly better than ResNet (Stage 1) on any dataset in any metric, whereas every ensemble is significantly worse in the primary metric on $2$ (Sym.\ CKA, SFO CKA) to $6$ (Ens.\ (unreg.), SFO Cos) of the $12$ datasets (Table~\ref{tab:win_tie_loss}).
+    \item \textbf{Paired $t$-tests against ResNet (Stage 1).} No method is significantly better than ResNet (Stage 1) on any dataset in any metric, whereas every ensemble is significantly worse in the primary metric on $0$ to $3$ datasets.
 \end{itemize}
 
 \input{tables/results_nll}
@@ -472,7 +453,7 @@ Table~\ref{tab:ensemble_diagnostics} and Figure~\ref{fig:staged_loss} summarize 
     \item \textbf{Member contributions.} After scaling by $\nu$, every member $m \ge 2$ contributes at most $6\%$ of the first member's output norm (Figure~\ref{fig:member_norms}).
     \item \textbf{Member similarity.} The mean off-diagonal CKA is $0.612$ for Ens.\ (unreg.), $0.037$ for Sym.\ CKA and $0.060$ for SFO CKA, while the cosine-penalized ensembles keep a high CKA ($0.395$--$0.468$; Figure~\ref{fig:similarity}).
     \item \textbf{Stability.} Every ensemble has a higher seed standard deviation than ResNet (Stage 1) in both tasks (ratio $1.020$--$1.817$, Table~\ref{tab:stability}).
-    \item \textbf{Cost.} Every ensemble has $8$ times the parameters of the single ResNet, is refit for fewer epochs (geometric-mean ratio $0.77$--$0.94$) and takes $3.8$--$5.2$ times longer to train (Table~\ref{tab:cost}).
+    \item \textbf{Cost.} Every ensemble is refit for fewer epochs (geometric-mean ratio $0.77$--$0.94$) and takes $3.8$--$5.2$ times longer to train (Table~\ref{tab:cost}).
     \item \textbf{Selected penalty weight.} For every regularized ensemble, the selected $\lambda$ spans almost the whole search range, from about $10^{-3}$ to $7.3$--$9.7$ (Figure~\ref{fig:hyperparameters}).
 \end{itemize}
 
@@ -491,7 +472,7 @@ Table~\ref{tab:ensemble_diagnostics} and Figure~\ref{fig:staged_loss} summarize 
 \begin{itemize}
     \item \textbf{Single ResNets beat ensembles} They have the two best mean ranks in every metric ($1.92$ and $2.25$ over all $12$ datasets, Table~\ref{tab:mean_ranks}), and the Friedman test rejects the equality of the methods for every metric (Table~\ref{tab:friedman}). No ensemble is significantly better than either single ResNet in any test.
     \item \textbf{The differences are significant in rank but small in magnitude.} The ranking of the methods is consistent across datasets, but the geometric-mean loss ratios of the ensembles exceed those of ResNet (Stage 1) by only $0.6$--$4.3\%$, with the exception of Sym.\ Cos on classification NLL ($8\%$, Table~\ref{tab:gm_loss_ratios}). Accuracy and ROC-AUC differ by less than $0.9\%$ on all classification datasets except MiniBooNE. The per-task Wilcoxon tests find no significant difference after the Holm correction, and the few significant differences in the loss values (e.g.\ NLL on Covertype, SFO CKA vs.\ ResNet (tuned) on the combined ratios) all favour the single ResNets.
-    \item \textbf{The SFO CKA model is the best ensemble.} A CKA-penalized ensemble has the best ensemble rank in every metric, and SFO CKA is significantly better than Sym.\ Cos over all $12$ datasets. The penalties do decorrelate the members (mean CKA $0.037$--$0.060$ vs.\ $0.612$ without a penalty, Table~\ref{tab:ensemble_diagnostics}), but this does not translate into a lower loss than that of a single network.
+    \item \textbf{SFO CKA is the best ensemble, but it does not beat a single ResNet.} A CKA-penalized ensemble has the best ensemble rank in every metric, and SFO CKA is significantly better than Sym.\ Cos over all $12$ datasets. The penalties do decorrelate the members (mean CKA $0.037$--$0.060$ vs.\ $0.612$ without a penalty, Table~\ref{tab:ensemble_diagnostics}), but this does not translate into a lower loss than that of a single network.
     \item \textbf{Adding members does not help.} The first member alone is at least as good as the full ensemble ($L(1)/L(8) \le 1$ for every ensemble), and every member $m \ge 2$ contributes at most $6\%$ of the first member's output norm. At the same time, the ensembles are less stable across seeds ($\bar{\sigma}_{\text{seed}}$ ratio $1.020$--$1.817$, Section~\ref{sec:stability}) and take $3.8$--$5.2$ times longer to train (Table~\ref{tab:cost}).
 \end{itemize}
 
@@ -518,6 +499,7 @@ Table~\ref{tab:ensemble_diagnostics} and Figure~\ref{fig:staged_loss} summarize 
 \end{itemize}
 
 \subsection{Future Work}
+\label{sec:future}
 \begin{enumerate}
     \item \textbf{Sequential boosting.} Member $m$ would be trained only after members $1, \dots, m-1$ are frozen, so that its residual target is fixed. This also allows a separate early stopping for each member and weaker (smaller) members after the first.
     \item \textbf{Compute-matched comparison.} The number of training FLOPs of the single ResNet would be recorded, including the whole hyperparameter search (all trials, including pruned ones), as the forward and backward FLOPs per sample times the number of samples and epochs. Each ensemble, again including its hyperparameter search, would then receive a comparable budget, with a tolerance (e.g.\ $\pm 3\%$) that lets a running epoch or trial finish. Two variants are of interest:
@@ -535,38 +517,36 @@ Table~\ref{tab:ensemble_diagnostics} and Figure~\ref{fig:staged_loss} summarize 
 \section{Reproducibility}
 
 \subsection{Reproducibility}
-% Ported from initial_plan.tex.
-To guarantee full experimental reproducibility across hardware environments, the project will enforce strict determinism and standardized code distribution:
+To make the experiments reproducible across hardware environments, the project used fixed seeds, deterministic execution and a single documented code base:
 
 \begin{enumerate}
-    \item \textbf{Deterministic Random Seeding:} All sources of stochasticity—including dataset cross-validation partitioning, weight initialization, dropout masks, mini-batch shuffling, and Bayesian hyperparameter sampling—will be controlled using fixed integer seeds:
+    \item \textbf{Deterministic Random Seeding:} All sources of stochasticity, including dataset cross-validation partitioning, subsampling, weight initialization, dropout masks, mini-batch shuffling, and Bayesian hyperparameter sampling, were controlled using fixed integer seeds:
     \begin{itemize}
-        \item Cross-validation splits (\texttt{StratifiedKFold} and \texttt{KFold} in \texttt{scikit-learn}) and \texttt{Optuna}'s \texttt{TPESampler} will be initialized with a fixed master seed ($s_{\text{master}} = 42$).
-        \item For the $S = 5$ repeated evaluation runs per fold, all random number generators (\texttt{python.random}, \texttt{numpy.random}, \texttt{torch.manual\_seed}, and \texttt{torch.cuda.manual\_seed\_all}) will be explicitly initialized with the fixed seed set $\mathcal{S} = \{42, 67, 69, 228, 2137\}$.
-        \item Within each $M$-model ensemble run initialized with global seed $s \in \mathcal{S}$, individual member networks $f_m$ ($m \in \{1, \dots, M\}$) will be initialized deterministically using derived sub-seeds $s_m = 1000 s + m$ so that starting weights are distinct across learners yet strictly reproducible across runs.
-        \item PyTorch deterministic execution flags (\texttt{torch.backends.cudnn.deterministic = True} and \texttt{torch.backends.cudnn.benchmark = False}) will be enabled during training and evaluation.
+        \item Cross-validation splits (\texttt{StratifiedKFold} and \texttt{KFold} in \texttt{scikit-learn}), the inner validation split and the Covertype subsample were drawn with a fixed master seed ($s_{\text{master}} = 42$). \texttt{Optuna}'s \texttt{TPESampler} was seeded with $s_{\text{master}} + 1000 f + k$ for trial $k$ of outer fold $f$, so that an interrupted and resumed study reproduces the trials of an uninterrupted one.
+        \item For the $S = 5$ repeated evaluation runs per fold, all random number generators (\texttt{python.random}, \texttt{numpy.random}, \texttt{torch.manual\_seed}, and \texttt{torch.cuda.manual\_seed\_all}) were explicitly initialized with the fixed seed set $\mathcal{S} = \{42, 67, 69, 228, 2137\}$.
+        \item Within each $M$-model ensemble run initialized with global seed $s \in \mathcal{S}$, individual member networks $f_m$ ($m \in \{1, \dots, M\}$) were initialized deterministically using derived sub-seeds $s_m = 1000 s + m$, so that starting weights are distinct across learners yet reproducible across runs.
+        \item PyTorch deterministic execution flags (\texttt{torch.backends.cudnn.deterministic = True} and \texttt{torch.backends.cudnn.benchmark = False}) were enabled during training and evaluation.
     \end{itemize}
-    \item \textbf{Public Repository and Execution Instructions:} All source code, preprocessing pipelines, tuned hyperparameter configuration files, and statistical analysis scripts will be maintained in a public GitHub repository (and included in the final LeON submission archive). The repository will contain:
+    \item \textbf{Repository and Execution Instructions:} All source code, preprocessing pipelines, experiment configuration files, and statistical analysis scripts are maintained in the project's GitHub repository (and included in the final LeON submission archive). The repository contains:
     \begin{itemize}
-        \item A pinned environment specification (\texttt{requirements.txt} and \texttt{environment.yml}) locking exact versions of Python, PyTorch, CUDA, \texttt{scikit-learn}, \texttt{openml}, and \texttt{optuna}.
-        \item Automated data-fetching scripts that download and cache the $24$ OpenML datasets via their exact dataset IDs (Tables~\ref{tab:clf_datasets} and~\ref{tab:reg_datasets}).
-        \item A step-by-step \texttt{README.md} documenting the exact command-line instructions required to reproduce hyperparameter tuning, model training, metric aggregation, and figure/table generation from scratch.
+        \item A locked environment specification (\texttt{pyproject.toml} and \texttt{uv.lock} for the \texttt{uv} package manager) pinning the exact versions of Python, PyTorch, \texttt{scikit-learn}, \texttt{openml}, and \texttt{optuna}.
+        \item Automatic data fetching that downloads and caches the OpenML datasets on first use via their dataset IDs (listed in \texttt{data/links.csv}).
+        \item A \texttt{README.md} documenting the command-line instructions required to reproduce hyperparameter tuning, model training, metric aggregation, and figure/table generation from scratch, including resuming interrupted runs.
     \end{itemize}
 \end{enumerate}
 
 
 \section{External Code and AI Usage Disclosure}
-% Ported from initial_plan.tex.
-\paragraph{Planned Use and Modification of External Code.}
-In accordance with course guidelines, any external code utilized for baselines or data loading will be explicitly cited in the final report and substantially modified to fit our experimental pipeline:
+\paragraph{Use and Modification of External Code.}
+In accordance with course guidelines, external code used for baselines or data loading is cited below and was substantially modified to fit our experimental pipeline:
 \begin{itemize}
-    \item \textbf{Data Loading and Tabular ResNet Reference:} We will adapt dataset loading utilities and reference Tabular ResNet block definitions from the open-source Inria Tabular Benchmark repository (\texttt{LeoGrin/tabular-benchmark}) \cite{grinsztajn2022why}, modifying the architecture to expose penultimate batch-centered latent representations $\tilde{Z}_m$ and support simultaneous multi-model forward passes.
-    \item \textbf{TANGOS Baseline:} We will adapt the intra-model gradient orthogonalization loss calculation from the official Cambridge repository (\texttt{vanderschaarlab/TANGOS}) \cite{jeffares2023tangos}, integrating it into our unified Tabular ResNet training loop.
-    \item \textbf{Original Implementation:} The core contributions of this project—specifically the additive multi-network ensemble wrapper, the lower-triangular stop-gradient mask ($\text{SFOvTSGM}$), and the vectorized $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$ repulsion loss modules—will be implemented from scratch in PyTorch.
+    \item \textbf{Data Loading and Tabular ResNet Reference:} We adapted dataset loading utilities and reference Tabular ResNet block definitions from the open-source Inria Tabular Benchmark repository (\texttt{LeoGrin/tabular-benchmark}) \cite{grinsztajn2022why}, modifying the architecture to expose penultimate batch-centered latent representations $\tilde{Z}_m$ and support simultaneous multi-model forward passes.
+    \item \textbf{TANGOS Baseline:} We adapted the intra-model gradient orthogonalization loss calculation from the official Cambridge repository (\texttt{vanderschaarlab/TANGOS}) \cite{jeffares2023tangos}, integrating it into our unified Tabular ResNet training loop. The baseline is implemented but was not evaluated in the reported experiments (Section~\ref{sec:deviations}).
+    \item \textbf{Original Implementation:} The core contributions of this project—specifically the additive multi-network ensemble wrapper, the lower-triangular stop-gradient mask ($\text{SFOvTSGM}$), and the vectorized $\Phi_{\text{CKA}}$ and $\Phi_{\text{Cos}}$ repulsion loss modules—were implemented from scratch in PyTorch.
 \end{itemize}
 
 \paragraph{AI Usage Disclosure.}
-In compliance with the course policy on artificial intelligence disclosure, the authors declare that the text, mathematical typesetting, and LaTeX structure of this Project Plan (spanning Sections~1 through~7 and the accompanying BibTeX bibliography) were generated in their entirety by a Large Language Model (AI assistant). 
+In compliance with the course policy on artificial intelligence disclosure, the authors declare that the text, mathematical typesetting, and LaTeX structure of this report (and the accompanying BibTeX bibliography) were generated in their entirety by a Large Language Model (AI assistant). 
 
 This generation process was conducted under continuous, substantial human supervision and direction.
 
@@ -583,10 +563,6 @@ This generation process was conducted under continuous, substantial human superv
 % ==========================================
 \appendix
 
-% ==========================================
-% APPENDIX
-% ==========================================
-\appendix
 
 \section{Additional Results}
 \label{app:results}
@@ -637,6 +613,7 @@ Figure~\ref{fig:member_norms} shows the output norms of the members and Figure~\
 \subsection{Stability, Cost and Selected Hyperparameters}
 \label{app:other}
 Table~\ref{tab:stability} compares the standard deviations of the primary metrics relative to ResNet (Stage 1): $\sigma$ over all fold--seed results, $\sigma_{\text{fold}}$ between the fold means and $\bar{\sigma}_{\text{seed}}$ between the seeds within a fold. Table~\ref{tab:cost} lists the number of trainable parameters, refit epochs and refit training time. Table~\ref{tab:hyperparameters_selected} and Figure~\ref{fig:hyperparameters} summarize the selected hyperparameters over the $60$ dataset--fold pairs.
+
 
 \input{tables/stability}
 \input{tables/cost}

@@ -2,7 +2,12 @@
 refits of every method on the outer training partition with each seed, evaluated on the outer
 test fold. Re-running the same command resumes an interrupted run.
 
-    uv run python -m src.scripts.train_orchestrator --config configs/experiment_config.yaml
+    uv run python -m src.scripts.train_orchestrator --config configs/experiment_config.yaml \\
+        --workers 12
+
+The work is split into independent tasks (one Optuna study per dataset, fold and method; one
+refit per seed) that `--workers` processes execute in parallel on the GPU(s) in `--devices`.
+The results do not depend on the number of workers.
 """
 
 import argparse
@@ -10,8 +15,8 @@ import logging
 import os
 import platform
 import socket
-import time
-from typing import Any
+import sys
+from typing import cast
 
 import numpy as np
 import optuna
@@ -19,19 +24,9 @@ import torch
 
 from src.config_readers import ConfigReader, ExperimentConfig
 from src.dataset_tools.dataset_service import DatasetService
-from src.dataset_tools.domain import Dataset, DatasetSplits
-from src.dataset_tools.preprocessing import FoldData, prepare_fold
-from src.model_tools.evaluation import (
-    compute_metrics,
-    count_parameters,
-    ensemble_diagnostics,
-    similarity_matrices,
-)
-from src.model_tools.model_manager import IModelManager
-from src.model_tools.utils import OPTIMIZERS, RunContext, resolve_device
-from src.models.base import TrainingInterrupted
+from src.model_tools.model_manager import STAGE1_MODEL, IModelManager
+from src.model_tools.utils import resolve_device
 from src.run_tools.logging_setup import (
-    VERBOSE,
     add_log_file,
     dump_stacks_periodically,
     set_stage,
@@ -39,15 +34,21 @@ from src.run_tools.logging_setup import (
     start_heartbeat,
     timed,
 )
-from src.run_tools.resume import (
-    RunDirectory,
-    StopController,
-    load_study,
-    n_done_trials,
-    run_study,
+from src.run_tools.resume import RunDirectory, StopController
+from src.run_tools.scheduler import Coordinator, InlineExecutor, ProcessExecutor
+from src.run_tools.tasks import (
+    EXTRA,
+    HPO,
+    PRIMARY_METRICS,
+    REFIT,
+    Task,
+    TaskKey,
+    TaskRunner,
+    copy_backbone_selections,
+    method_managers,
 )
 
-STAGES = ("data", "hpo", "refit")
+STAGES = ("data", "hpo", "refit", "extra")
 
 # Named explicitly: under `python -m` this module's __name__ is "__main__".
 log = logging.getLogger("src.orchestrator")
@@ -63,11 +64,34 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--stages",
         default="hpo,refit",
-        help="comma-separated subset of data,hpo,refit; `data` alone only downloads/caches the "
-        "datasets and writes the splits (run it on a node with internet access)",
+        help="comma-separated subset of data,hpo,refit,extra; `data` alone only downloads/caches "
+        "the datasets and writes the splits (run it on a node with internet access); `extra` "
+        "re-runs refits finished by an older code version to add the newer metrics",
     )
     parser.add_argument(
         "--fresh", action="store_true", help="move the existing run directory aside and restart"
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="parallel worker processes (1: run every task in this process)",
+    )
+    parser.add_argument(
+        "--devices",
+        default=None,
+        help="comma-separated devices the workers are spread over (default: the config's device)",
+    )
+    parser.add_argument(
+        "--threads-per-worker",
+        type=int,
+        default=None,
+        help="torch CPU threads of each worker (default 1; with --workers 1: torch's default)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="only list the pending tasks (per stage and method) and exit",
     )
     parser.add_argument(
         "-v",
@@ -80,8 +104,8 @@ def parse_args() -> argparse.Namespace:
         "--heartbeat-minutes",
         type=float,
         default=10.0,
-        help="log the current stage, memory use and time since the last update every N "
-        "minutes from a background thread (0 disables)",
+        help="log the progress (coordinator) and the current stage, memory use and time since "
+        "the last update (each worker) every N minutes (0 disables)",
     )
     parser.add_argument(
         "--dump-stacks-minutes",
@@ -97,213 +121,7 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def make_context(
-    cfg: ExperimentConfig, dataset: Dataset, fold_data: FoldData, device: str
-) -> RunContext:
-    return RunContext(
-        input_dim=fold_data.input_dim,
-        output_dim=dataset.n_classes if dataset.is_classification else 1,
-        is_classification=dataset.is_classification,
-        device=device,
-        optimizer=OPTIMIZERS[cfg.training.optimizer],
-        batch_size=cfg.training.resolve_batch_size(len(dataset.y)),
-        max_epochs=cfg.training.max_epochs,
-        patience=cfg.training.patience,
-        stage1_lr=cfg.hpo.stage1_lr,
-        stage1_wd=cfg.hpo.stage1_wd,
-        hidden_dims=cfg.hpo.hidden_dims,
-        ensemble_size=cfg.hpo.ensemble_size,
-    )
-
-
-def study_name(dataset: str, fold: int, method: str) -> str:
-    return f"{dataset}/fold{fold}/{method}"
-
-
-class FoldRunner:
-    """HPO + refits for one (dataset, outer fold)."""
-
-    def __init__(
-        self,
-        cfg: ExperimentConfig,
-        run: RunDirectory,
-        stop: StopController,
-        device: str,
-        dataset: Dataset,
-        split: DatasetSplits,
-        models: list[IModelManager],
-    ):
-        self.cfg, self.run, self.stop, self.device = cfg, run, stop, device
-        self.dataset, self.split, self.models = dataset, split, models
-        self.fold = split.fold
-
-    def _n_trials(self, manager: IModelManager) -> int:
-        return self.cfg.hpo.stage1_trials if manager.is_stage1 else self.cfg.hpo.stage2_trials
-
-    def _study(self, manager: IModelManager) -> optuna.Study:
-        start = time.perf_counter()
-        study = load_study(
-            self.run.optuna_url,
-            study_name(self.dataset.name, self.fold, manager.name),
-            self.cfg.hpo.pruner_warmup,
-        )
-        log.log(
-            VERBOSE, "  study %s opened in %.1f s", study.study_name, time.perf_counter() - start
-        )
-        return study
-
-    def _selection(self, study: optuna.Study) -> tuple[dict[str, Any], int]:
-        best = study.best_trial
-        return best.params, int(best.user_attrs["best_epoch"])
-
-    def _prepare(self, kind: str, train_idx: np.ndarray, eval_idx: np.ndarray) -> FoldData:
-        with timed(log, f"  preprocessing {kind} split", VERBOSE):
-            data = prepare_fold(self.dataset, train_idx, eval_idx)
-        log.log(
-            VERBOSE,
-            "  %s split: train %s, eval %s, input_dim %d",
-            kind,
-            data.X_train.shape,
-            data.X_eval.shape,
-            data.input_dim,
-        )
-        return data
-
-    def run_hpo(self) -> None:
-        set_stage(dataset=self.dataset.name, fold=self.fold, phase="hpo")
-        inner = self._prepare("inner", self.split.inner_train_idx, self.split.inner_val_idx)
-        ctx = make_context(self.cfg, self.dataset, inner, self.device)
-        backbone: dict[str, Any] | None = None
-        for manager in self.models:
-            set_stage(method=manager.name)
-            start = time.perf_counter()
-            study = self._study(manager)
-            n_trials = self._n_trials(manager)
-            done = n_done_trials(study)
-            log.info("  [hpo] %s: trials %d/%d", manager.name, done, n_trials)
-
-            def objective(trial: optuna.Trial, seed: int, m=manager, bb=backbone) -> float:
-                return m.hyperparameters_study(trial, ctx, inner, bb, seed, self.stop.should_stop)
-
-            base_seed = self.cfg.master_seed + 1000 * self.fold
-            if not run_study(study, objective, n_trials, base_seed, self.stop.should_stop):
-                self.stop.exit()
-            params, best_epoch = self._selection(study)
-            if done < n_trials:
-                log.info(
-                    "  [hpo] %s: done in %.1f s, best value %.4g (trial %d, best_epoch %d)",
-                    manager.name,
-                    time.perf_counter() - start,
-                    study.best_value,
-                    study.best_trial.number,
-                    best_epoch,
-                )
-            if manager.is_stage1:
-                backbone = params
-            self.run.write_json(
-                self.run.best_params_path(self.dataset.name, self.fold, manager.name),
-                {
-                    "params": params,
-                    "backbone": None if manager.is_stage1 else backbone,
-                    "best_epoch": best_epoch,
-                    "best_value": study.best_value,
-                },
-            )
-
-    def run_refits(self) -> None:
-        pending = [
-            (m, seed)
-            for m in self.models
-            for seed in self.cfg.seeds
-            if not self.run.is_done(self.dataset.name, self.fold, m.name, seed)
-        ]
-        set_stage(dataset=self.dataset.name, fold=self.fold, phase="refit")
-        n_units = len(self.models) * len(self.cfg.seeds)
-        log.info("  [refit] %d/%d units pending", len(pending), n_units)
-        if not pending:
-            return
-        selections: dict[str, tuple[dict[str, Any], int]] = {}
-        for manager in self.models:
-            study = self._study(manager)
-            if n_done_trials(study) < self._n_trials(manager):
-                log.warning(
-                    "  [refit] skipping fold %d: HPO of %s unfinished", self.fold, manager.name
-                )
-                return
-            selections[manager.name] = self._selection(study)
-        backbone = next(selections[m.name][0] for m in self.models if m.is_stage1)
-
-        outer = self._prepare("outer", self.split.outer_train_idx, self.split.outer_test_idx)
-        ctx = make_context(self.cfg, self.dataset, outer, self.device)
-        for manager, seed in pending:
-            params, best_epoch = selections[manager.name]
-            self._refit_one(manager, seed, params, best_epoch, backbone, outer, ctx)
-            if self.stop.should_stop():
-                self.stop.exit()
-
-    def _refit_one(
-        self,
-        manager: IModelManager,
-        seed: int,
-        params: dict[str, Any],
-        epochs: int,
-        backbone: dict[str, Any],
-        outer: FoldData,
-        ctx: RunContext,
-    ) -> None:
-        name, fold = self.dataset.name, self.fold
-        set_stage(method=manager.name, seed=seed)
-        log.log(
-            VERBOSE,
-            "  [refit] %s seed=%d: training %d epochs, params %s",
-            manager.name,
-            seed,
-            epochs,
-            params,
-        )
-        start = time.perf_counter()
-        try:
-            model = manager.train_optimal_model(
-                params,
-                None if manager.is_stage1 else backbone,
-                ctx,
-                outer,
-                seed,
-                epochs,
-                checkpoint_path=self.run.checkpoint_path(name, fold, manager.name, seed),
-                checkpoint_every=self.cfg.checkpoint.every_n_epochs,
-                should_stop=self.stop.should_stop,
-            )
-        except TrainingInterrupted:
-            self.stop.exit()
-            raise
-        train_seconds = time.perf_counter() - start
-
-        metrics = compute_metrics(model, outer)
-        metrics |= {
-            "n_params": count_parameters(model),
-            "epochs": epochs,
-            "train_seconds": train_seconds,
-        }
-        task = "classification" if self.dataset.is_classification else "regression"
-        metric_rows = [{"task": task, "metric": k, "value": v} for k, v in metrics.items()]
-        diagnostic_rows = ensemble_diagnostics(model, outer)
-
-        if sims := similarity_matrices(model, outer.X_eval):
-            path = self.run.similarity_path(name, fold, manager.name, seed)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(path, cka=sims["cka"], cosine=sims["cosine"])
-        if self.cfg.save_models:
-            path = self.run.model_path(name, fold, manager.name, seed)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            torch.save(model.state_dict(), path)
-
-        self.run.record_refit(name, fold, manager.name, seed, metric_rows, diagnostic_rows)
-        summary = ", ".join(f"{k}={v:.4f}" for k, v in metrics.items() if k != "n_params")
-        log.info("  [refit] %s seed=%d: %s", manager.name, seed, summary)
-
-
-def log_environment(args: argparse.Namespace, device: str) -> None:
+def log_environment(args: argparse.Namespace, devices: list[str]) -> None:
     log.info(
         "host %s | SLURM job %s | pid %d | cwd %s",
         socket.gethostname(),
@@ -318,12 +136,11 @@ def log_environment(args: argparse.Namespace, device: str) -> None:
         optuna.__version__,
         np.__version__,
     )
-    gpu = torch.cuda.get_device_name(device) if device.startswith("cuda") else "-"
     log.info(
-        "device %s (%s) | torch threads %d | OMP_NUM_THREADS %s | SLURM_CPUS_PER_TASK %s",
-        device,
-        gpu,
-        torch.get_num_threads(),
+        "devices %s | workers %d x %d torch threads | OMP_NUM_THREADS %s | SLURM_CPUS_PER_TASK %s",
+        ",".join(devices),
+        args.workers,
+        args.threads_per_worker or (1 if args.workers > 1 else torch.get_num_threads()),
         os.environ.get("OMP_NUM_THREADS", "-"),
         os.environ.get("SLURM_CPUS_PER_TASK", "-"),
     )
@@ -336,60 +153,214 @@ def log_environment(args: argparse.Namespace, device: str) -> None:
     )
 
 
+# Relative cost of one training run, for longest-first scheduling.
+def method_cost(name: str) -> float:
+    if name.startswith(("ensemble_", "sym_", "sfo_", "seq_", "batchensemble")):
+        return 8.0
+    if name == "tangos":
+        return 3.0
+    return 1.0
+
+
+def build_tasks(
+    cfg: ExperimentConfig,
+    run: RunDirectory,
+    stages: list[str],
+    datasets: dict[str, int],
+    managers: dict[str, IModelManager],
+    strict: bool = True,
+) -> tuple[list[Task], set[TaskKey]]:
+    """Tasks of the requested stages and the keys already finished (by earlier runs).
+    With `backbone_source`, a missing Stage 1 selection is an error (`strict`) or a warning:
+    the run must not tune its own backbone."""
+    tasks: list[Task] = []
+    missing_backbones: list[str] = []
+    done: set[TaskKey] = set()
+    budget = cfg.budget
+    reference = budget.reference if budget is not None else None
+    stored: dict[tuple, dict[str, float]] = {}
+    if "extra" in stages:
+        metrics = run.stored_metrics()
+        for key, group in metrics.groupby(["dataset", "fold", "method", "seed"]):
+            dataset, fold, method, seed = cast(tuple, key)
+            stored[(str(dataset), int(fold), str(method), int(seed))] = {
+                m: float(v)
+                for m, v in zip(group["metric"], group["value"], strict=True)
+                if m in (*PRIMARY_METRICS, "accuracy", "roc_auc", "mae", "r2")
+            }
+
+    refit_methods = [
+        m
+        for m in managers.values()
+        if m.name != reference and not (m.is_stage1 and cfg.backbone_source is not None)
+    ]
+    for name, n_samples in datasets.items():
+        for fold in range(cfg.n_outer_folds):
+            stage1 = TaskKey(HPO, name, fold, STAGE1_MODEL)
+            ref_key = TaskKey(HPO, name, fold, reference) if reference else None
+            for manager in managers.values():
+                key = TaskKey(HPO, name, fold, manager.name)
+                if run.read_selection(name, fold, manager.name) is not None:
+                    done.add(key)
+                    continue
+                if manager.is_stage1 and cfg.backbone_source is not None:
+                    missing_backbones.append(f"{name}/fold{fold}")
+                    continue
+                if "hpo" not in stages:
+                    continue
+                if manager.is_stage1:
+                    deps, rank = (), 0.0
+                elif manager.name == reference:
+                    deps, rank = (stage1,), 0.5
+                else:
+                    deps = (stage1, ref_key) if ref_key is not None else (stage1,)
+                    rank = 1.0
+                cost = n_samples * method_cost(manager.name)
+                tasks.append(Task(key, deps, (rank, -cost)))
+
+            for manager in refit_methods:
+                hpo_deps = (TaskKey(HPO, name, fold, manager.name), stage1)
+                cost = n_samples * method_cost(manager.name)
+                for seed in cfg.seeds:
+                    unit = (name, fold, manager.name, seed)
+                    refit_key = TaskKey(REFIT, name, fold, manager.name, seed)
+                    if run.is_done(*unit):
+                        done.add(refit_key)
+                        if "extra" in stages and not run.extras_done(*unit):
+                            tasks.append(
+                                Task(
+                                    TaskKey(EXTRA, name, fold, manager.name, seed),
+                                    hpo_deps,
+                                    (3.0, -cost),
+                                    {"stored": stored.get(unit, {})},
+                                )
+                            )
+                    elif "refit" in stages:
+                        tasks.append(Task(refit_key, hpo_deps, (2.0, -cost)))
+    if missing_backbones:
+        message = (
+            f"{cfg.backbone_source} has no Stage 1 selection for {len(missing_backbones)} "
+            f"dataset-folds ({', '.join(missing_backbones[:6])}"
+            f"{', ...' if len(missing_backbones) > 6 else ''}); finish its Stage 1 HPO first"
+        )
+        if strict:
+            raise SystemExit(message)
+        log.warning(message)
+        blocked = {k.split("/")[0] for k in missing_backbones}
+        tasks = [task for task in tasks if task.key.dataset not in blocked]
+    return tasks, done
+
+
+def log_pending(tasks: list, done: set) -> None:
+    counts: dict[tuple[str, str], int] = {}
+    for task in tasks:
+        key = (task.key.kind, task.key.method)
+        counts[key] = counts.get(key, 0) + 1
+    log.info("%d pending tasks (%d already done):", len(tasks), len(done))
+    for (kind, method), n in sorted(counts.items()):
+        log.info("  %-6s %-16s %5d", kind, method, n)
+
+
 def main() -> None:
     args = parse_args()
     setup_logging(args.verbose)
-    start_heartbeat(args.heartbeat_minutes)
     dump_stacks_periodically(args.dump_stacks_minutes)
     optuna.logging.set_verbosity(optuna.logging.WARNING)
 
     reader = ConfigReader()
-    with timed(log, f"reading config {args.config}", VERBOSE):
+    with timed(log, f"reading config {args.config}"):
         cfg = reader.read_experiment_config(args.config)
     unknown = set(args.datasets or ()) - {d.name for d in cfg.datasets}
     if unknown:
         raise SystemExit(f"--datasets {sorted(unknown)} not selected in {args.config}")
-    datasets = [d for d in cfg.datasets if not args.datasets or d.name in args.datasets]
-    models = [m for m in cfg.models if m.is_stage1 or not args.models or m.name in args.models]
+    dataset_managers = [d for d in cfg.datasets if not args.datasets or d.name in args.datasets]
+    managers = {
+        name: m
+        for name, m in method_managers(cfg).items()
+        if m.is_stage1
+        or (cfg.budget is not None and name == cfg.budget.reference)
+        or not args.models
+        or name in args.models
+    }
 
-    with timed(log, f"opening run directory {cfg.run_dir}", VERBOSE):
+    with timed(log, f"opening run directory {cfg.run_dir}"):
         run = RunDirectory(
             cfg.run_dir, cfg.raw_config, reader.get_dataset_specs(cfg.raw_config), fresh=args.fresh
         )
+    run.acquire_lock()
     log_path = add_log_file(run.path / "logs")
     stop = StopController(cfg.checkpoint.time_budget_hours)
-    device = resolve_device(cfg.device)
+    devices = (
+        [d.strip() for d in args.devices.split(",")]
+        if args.devices
+        else [resolve_device(cfg.device)]
+    )
     log.info("Run directory: %s | log file: %s", run.path, log_path)
-    log_environment(args, device)
-    log.info("datasets: %s", ", ".join(d.name for d in datasets))
-    log.info("models: %s", ", ".join(m.name for m in models))
+    log_environment(args, devices)
+    log.info("datasets: %s", ", ".join(d.name for d in dataset_managers))
+    log.info("models: %s", ", ".join(managers))
+    if n := copy_backbone_selections(cfg, run):
+        log.info("copied %d Stage 1 selections from %s", n, cfg.backbone_source)
 
-    for dataset_manager in datasets:
+    sizes: dict[str, int] = {}
+    for dataset_manager in dataset_managers:
         set_stage(dataset=dataset_manager.name, phase="data")
         with timed(log, f"loading dataset {dataset_manager.name}"):
             dataset = dataset_manager.load(seed=cfg.master_seed)
-        with timed(log, "building splits", VERBOSE):
-            splits = DatasetService.get_nested_splits(
-                dataset.X, dataset.y, cfg.n_outer_folds, dataset.is_classification, cfg.master_seed
-            )
-            DatasetService.save_splits(run.splits_path(dataset.name), splits)
+        splits = DatasetService.get_nested_splits(
+            dataset.X,
+            dataset.y,
+            cfg.n_outer_folds,
+            dataset.is_classification,
+            cfg.master_seed,
+            dataset_manager.max_train_samples,
+        )
+        DatasetService.save_splits(run.splits_path(dataset.name), splits)
         log.info(
-            "=== %s (%s, n=%d, %d numerical + %d categorical features) ===",
+            "=== %s (%s, n=%d, outer train %d, %d numerical + %d categorical features) ===",
             dataset.name,
             dataset.task_type,
             len(dataset.y),
+            len(splits[0].outer_train_idx),
             len(dataset.numerical),
             len(dataset.categorical),
         )
-        if not {"hpo", "refit"} & set(args.stages):
-            continue
-        for split in splits:
-            log.info(" fold %d", split.fold)
-            runner = FoldRunner(cfg, run, stop, device, dataset, split, models)
-            if "hpo" in args.stages:
-                runner.run_hpo()
-            if "refit" in args.stages:
-                runner.run_refits()
+        sizes[dataset.name] = len(splits[0].outer_train_idx)
+        del dataset
+    if not {"hpo", "refit", "extra"} & set(args.stages):
+        log.info("Data stage finished.")
+        return
+
+    tasks, done = build_tasks(cfg, run, args.stages, sizes, managers, strict=not args.dry_run)
+    if args.dry_run:
+        log_pending(tasks, done)
+        return
+    if args.workers <= 1:
+        if args.threads_per_worker:
+            torch.set_num_threads(args.threads_per_worker)
+        start_heartbeat(args.heartbeat_minutes)
+        executor: InlineExecutor | ProcessExecutor = InlineExecutor(
+            lambda: TaskRunner(cfg, devices[0], stop)
+        )
+        beat = 0.0  # the stage heartbeat above already reports progress
+    else:
+        executor = ProcessExecutor(
+            args.workers,
+            devices,
+            str(reader.resolve_path(args.config)),
+            args.threads_per_worker or 1,
+            args.verbose,
+            str(run.path / "logs"),
+            args.heartbeat_minutes,
+        )
+        beat = args.heartbeat_minutes
+    coordinator = Coordinator(tasks, done, executor, run, stop, beat)
+    status = coordinator.run_all()
+    if status == "stopped":
+        stop.exit()
+    if status == "failed":
+        log.error("%d task(s) failed; see the log above", len(coordinator.failed))
+        sys.exit(1)
     log.info("All requested units finished.")
 
 

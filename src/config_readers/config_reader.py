@@ -40,6 +40,28 @@ class HPOConfig:
     hidden_dims: list[int] = field(default_factory=lambda: [64, 128, 256])
     ensemble_size: int = 8
     pruner_warmup: int = 10
+    # > 1: every trial is evaluated on this many inner train/validation splits (mean loss).
+    inner_repeats: int = 1
+
+
+@dataclass
+class BudgetConfig:
+    """Compute-matched runs: every Stage 2 method gets the same FLOP budget for tuning + refit.
+
+    mode "full": the tuning + refit FLOPs of the unconstrained single ResNet (`reference`).
+    mode "threshold": that budget times rho, the fraction of its training the reference needs
+    to reach `threshold` of its quality gain over a constant predictor on validation data.
+    """
+
+    mode: str
+    reference: str = "resnet_ref"
+    threshold: float = 0.7
+    tolerance: float = 0.03
+    max_trials: int = 200
+
+    def __post_init__(self) -> None:
+        if self.mode not in ("full", "threshold"):
+            raise ValueError(f"budget.mode must be 'full' or 'threshold', not {self.mode!r}")
 
 
 @dataclass
@@ -61,6 +83,9 @@ class ExperimentConfig:
     training: TrainingConfig
     hpo: HPOConfig
     checkpoint: CheckpointConfig
+    budget: BudgetConfig | None
+    # Run directory whose Stage 1 selections are reused instead of re-tuning the backbone.
+    backbone_source: Path | None
     datasets: list[IDatasetManager]
     models: list[IModelManager]
     raw_config: dict[str, Any]
@@ -100,8 +125,21 @@ class ConfigReader:
         if config.get("openml_links"):
             for name, link in read_links(self.resolve_path(config["openml_links"])).items():
                 specs[name] = {"source": "openml", "link": link}
-        for name, ds_cfg in (config.get("datasets") or {}).items():
-            specs[name] = {**specs.get(name, {}), **(ds_cfg or {})}
+        inline = {
+            name: dict(ds_cfg or {}) for name, ds_cfg in (config.get("datasets") or {}).items()
+        }
+        for name, ds_cfg in inline.items():
+            if "base" not in ds_cfg:
+                specs[name] = {**specs.get(name, {}), **ds_cfg}
+        # Variants of another dataset, e.g. `california@1000: {base: california,
+        # max_train_samples: 1000}`, inherit the base dataset's settings.
+        for name, ds_cfg in inline.items():
+            base = ds_cfg.get("base")
+            if base is None:
+                continue
+            if base not in specs or "base" in specs[base]:
+                raise ValueError(f"Dataset {name}: unknown base dataset {base!r}")
+            specs[name] = {**specs[base], **specs.get(name, {}), **ds_cfg}
 
         selected = config.get("run_datasets")
         if selected is None:
@@ -120,25 +158,28 @@ class ConfigReader:
         for name, spec in self.get_dataset_specs(config).items():
             source = spec.get("source", "csv")
             max_samples = spec.get("max_samples")
+            manager: IDatasetManager
             if name in DATASET_REGISTRY:
-                managers.append(DATASET_REGISTRY[name](name=name, **spec))
+                manager = DATASET_REGISTRY[name](name=name, **spec)
             elif source == "openml":
                 if "link" not in spec:
                     raise ValueError(f"OpenML dataset {name} needs a `link` (or openml_links)")
-                managers.append(OpenMLDatasetManager(name, spec["link"], data_dir, max_samples))
+                manager = OpenMLDatasetManager(
+                    name, spec["link"], data_dir, max_samples, cache_name=spec.get("base")
+                )
             elif source == "csv":
-                managers.append(
-                    CommonDatasetManager(
-                        name=name,
-                        dataset_path=self.resolve_path(spec["dataset_path"]),
-                        label_column=spec.get("label_column", "target"),
-                        task_type=spec.get("task_type", "classification"),
-                        categorical_columns=spec.get("categorical_columns"),
-                        max_samples=max_samples,
-                    )
+                manager = CommonDatasetManager(
+                    name=name,
+                    dataset_path=self.resolve_path(spec["dataset_path"]),
+                    label_column=spec.get("label_column", "target"),
+                    task_type=spec.get("task_type", "classification"),
+                    categorical_columns=spec.get("categorical_columns"),
+                    max_samples=max_samples,
                 )
             else:
                 raise ValueError(f"Unknown source {source!r} for dataset {name}")
+            manager.max_train_samples = spec.get("max_train_samples")
+            managers.append(manager)
         return managers
 
     def get_model_managers(self, config: dict[str, Any]) -> list[IModelManager]:
@@ -159,6 +200,10 @@ class ConfigReader:
         training = TrainingConfig(**(raw.get("training") or {}))
         hpo = HPOConfig(**(raw.get("hpo") or {}))
         checkpoint = CheckpointConfig(**(raw.get("checkpoint") or {}))
+        budget = BudgetConfig(**raw["budget"]) if raw.get("budget") else None
+        backbone_source = (
+            self.resolve_path(raw["backbone_source"]) if raw.get("backbone_source") else None
+        )
 
         if training.batch_size != "auto":
             if int(training.batch_size) < max(hpo.hidden_dims):
@@ -181,6 +226,8 @@ class ConfigReader:
             training=training,
             hpo=hpo,
             checkpoint=checkpoint,
+            budget=budget,
+            backbone_source=backbone_source,
             datasets=self.get_dataset_managers(raw),
             models=self.get_model_managers(raw),
             raw_config=raw,

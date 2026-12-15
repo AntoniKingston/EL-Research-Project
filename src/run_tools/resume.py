@@ -1,10 +1,13 @@
 """Crash/time-limit tolerant bookkeeping for an experiment run.
 
 Resumable units: Optuna trial -> study (dataset, fold, method) -> refit (dataset, fold, method,
-seed). Studies live in SQLite, finished refits in an append-only ledger, and refit training
-state in per-unit checkpoints. Everything assumes a single worker process per run directory.
+seed). Every study lives in its own SQLite file (so parallel workers never share a database),
+a finished study is marked by its `best_params` JSON, finished refits by an append-only ledger,
+and refit training state by per-unit checkpoints. Only the coordinator process appends to the
+CSV files; a lock file keeps a second coordinator out of the run directory.
 """
 
+import atexit
 import csv
 import hashlib
 import json
@@ -12,6 +15,7 @@ import logging
 import os
 import shutil
 import signal
+import socket
 import sys
 import time
 from collections.abc import Callable, Iterable
@@ -32,7 +36,7 @@ log = logging.getLogger(__name__)
 
 EXIT_CODE_INTERRUPTED = 3
 # Config sections whose change would make previously stored results inconsistent.
-GUARDED_KEYS = ("master_seed", "n_outer_folds", "training", "hpo")
+GUARDED_KEYS = ("master_seed", "n_outer_folds", "training", "hpo", "budget")
 # Training objective of the additive ensembles; fingerprints written before it was recorded
 # belong to the former joint objective.
 ENSEMBLE_TRAINING = "dynamic_boosting"
@@ -45,6 +49,8 @@ DATASET_GUARDED_KEYS = (
     "task_type",
     "categorical_columns",
     "max_samples",
+    "base",
+    "max_train_samples",
 )
 DONE_STATES = (TrialState.COMPLETE, TrialState.PRUNED)
 
@@ -93,18 +99,56 @@ class RunDirectory:
     def __init__(
         self,
         path: Path,
-        raw_config: dict[str, Any],
-        dataset_specs: dict[str, dict],
+        raw_config: dict[str, Any] | None = None,
+        dataset_specs: dict[str, dict] | None = None,
         fresh: bool = False,
+        coordinator: bool = True,
     ):
+        """`coordinator=False` (worker processes) only resolves paths: no config guard, no
+        lock, no ledgers."""
         self.path = path
+        self._done: set[tuple[str, int, str, int]] = set()
+        self._extras_done: set[tuple[str, int, str, int]] = set()
+        if not coordinator:
+            return
+        assert raw_config is not None and dataset_specs is not None
         if fresh and path.exists():
             backup = path.with_name(f"{path.name}.bak-{datetime.now():%Y%m%d-%H%M%S}")
             shutil.move(path, backup)
             log.info("--fresh: previous run moved to %s", backup)
         path.mkdir(parents=True, exist_ok=True)
+        if (path / "optuna.db").exists():
+            raise ConfigMismatchError(
+                f"{path} still stores all studies in optuna.db; convert it once with "
+                f"`python -m src.scripts.split_optuna_db --run {path}`"
+            )
         self._guard(raw_config, dataset_specs)
         self._done = self._load_done()
+        self._extras_done = self._load_keys(self.path / "extras.csv")
+
+    # ---------- coordinator lock ----------
+    def acquire_lock(self) -> None:
+        """Refuses to run if another live coordinator holds the run directory."""
+        lock = self.path / "run.lock"
+        if lock.exists():
+            info = lock.read_text().split()
+            host, pid = [*info, "", "0"][:2]
+            alive = True
+            if host == socket.gethostname():
+                try:
+                    os.kill(int(pid), 0)
+                except (ProcessLookupError, ValueError):
+                    alive = False
+                except PermissionError:
+                    pass
+            if alive:
+                raise ConfigMismatchError(
+                    f"{lock} is held by pid {pid} on {host}. If that process is gone, delete "
+                    "the lock file."
+                )
+            log.warning("Removing stale lock of pid %s", pid)
+        lock.write_text(f"{socket.gethostname()} {os.getpid()}\n")
+        atexit.register(lambda: lock.unlink(missing_ok=True))
 
     # ---------- config guard ----------
     def _guard(self, raw_config: dict[str, Any], dataset_specs: dict[str, dict]) -> None:
@@ -142,9 +186,13 @@ class RunDirectory:
         fp_path.write_text(json.dumps(saved, indent=2))
 
     # ---------- paths ----------
-    @property
-    def optuna_url(self) -> str:
-        return f"sqlite:///{self.path / 'optuna.db'}"
+    def study_path(self, dataset: str, fold: int, method: str) -> Path:
+        return self.path / "optuna" / dataset / f"fold{fold}" / f"{method}.db"
+
+    def study_url(self, dataset: str, fold: int, method: str) -> str:
+        path = self.study_path(dataset, fold, method)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{path}"
 
     def unit_dir(self, dataset: str) -> Path:
         return self.path / dataset
@@ -164,17 +212,51 @@ class RunDirectory:
     def best_params_path(self, dataset: str, fold: int, method: str) -> Path:
         return self.unit_dir(dataset) / "best_params" / f"{method}_f{fold}.json"
 
+    def read_selection(self, dataset: str, fold: int, method: str) -> dict[str, Any] | None:
+        """The finished study's selection (`best_params` JSON), or None if HPO is unfinished."""
+        path = self.best_params_path(dataset, fold, method)
+        return json.loads(path.read_text()) if path.exists() else None
+
     # ---------- ledger ----------
-    def _load_done(self) -> set[tuple[str, int, str, int]]:
-        path = self.path / "progress.csv"
+    @staticmethod
+    def _load_keys(path: Path) -> set[tuple[str, int, str, int]]:
         if not path.exists():
             return set()
         df = pd.read_csv(path)
         rows = zip(df["dataset"], df["fold"], df["method"], df["seed"], strict=True)
         return {(str(d), int(f), str(m), int(s)) for d, f, m, s in rows}
 
+    def _load_done(self) -> set[tuple[str, int, str, int]]:
+        return self._load_keys(self.path / "progress.csv")
+
     def is_done(self, dataset: str, fold: int, method: str, seed: int) -> bool:
         return (dataset, fold, method, seed) in self._done
+
+    def extras_done(self, dataset: str, fold: int, method: str, seed: int) -> bool:
+        return (dataset, fold, method, seed) in self._extras_done
+
+    def stored_metrics(self) -> pd.DataFrame:
+        path = self.path / "metrics.csv"
+        return load_results(path) if path.exists() else pd.DataFrame(columns=self.METRIC_COLUMNS)
+
+    def record_extra(
+        self, dataset: str, fold: int, method: str, seed: int, metric_rows: list[dict]
+    ) -> None:
+        """Appends metrics added to an already finished refit, then marks it in extras.csv."""
+        key = {"dataset": dataset, "fold": fold, "method": method, "seed": seed}
+        _append_csv(
+            self.path / "metrics.csv", [{**key, **r} for r in metric_rows], self.METRIC_COLUMNS
+        )
+        self._mark_extras(dataset, fold, method, seed)
+
+    def _mark_extras(self, dataset: str, fold: int, method: str, seed: int) -> None:
+        key = {"dataset": dataset, "fold": fold, "method": method, "seed": seed}
+        _append_csv(
+            self.path / "extras.csv",
+            [{**key, "timestamp": datetime.now().isoformat(timespec="seconds")}],
+            self.PROGRESS_COLUMNS,
+        )
+        self._extras_done.add((dataset, fold, method, seed))
 
     def record_refit(
         self,
@@ -201,6 +283,8 @@ class RunDirectory:
             self.PROGRESS_COLUMNS,
         )
         self._done.add((dataset, fold, method, seed))
+        # A refit of the current code already computes every extra metric.
+        self._mark_extras(dataset, fold, method, seed)
 
     def write_json(self, path: Path, obj: Any) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -220,12 +304,16 @@ def load_results(path: str | Path) -> pd.DataFrame:
 # ---------- graceful stop ----------
 class StopController:
     """Sets a stop flag on SIGTERM / SIGUSR1 (e.g. SLURM pre-timeout) / first Ctrl+C, or when
-    the time budget is exceeded. A second Ctrl+C aborts immediately."""
+    the time budget is exceeded. A second Ctrl+C aborts immediately.
 
-    def __init__(self, time_budget_hours: float | None = None):
+    In worker processes, `event` is the coordinator's shared stop event; setting the flag also
+    sets the event and vice versa."""
+
+    def __init__(self, time_budget_hours: float | None = None, event: Any = None):
         self.deadline = (
             time.monotonic() + time_budget_hours * 3600 if time_budget_hours is not None else None
         )
+        self.event = event
         self.reason: str | None = None
         signals = [signal.SIGTERM, signal.SIGINT]
         if hasattr(signal, "SIGUSR1"):
@@ -246,6 +334,10 @@ class StopController:
     def should_stop(self) -> bool:
         if self.reason is None and self.deadline is not None and time.monotonic() > self.deadline:
             self.reason = "time budget exhausted"
+        if self.reason is None and self.event is not None and self.event.is_set():
+            self.reason = "stop requested by the coordinator"
+        if self.reason is not None and self.event is not None and not self.event.is_set():
+            self.event.set()
         return self.reason is not None
 
     def exit(self) -> None:
@@ -294,6 +386,57 @@ def run_study(
         study.sampler = optuna.samplers.TPESampler(seed=base_seed + done)
         try:
             study.optimize(lambda t, s=base_seed + done: objective(t, s), n_trials=1)
+            _log_trial_end(study)
+        except TrainingInterrupted:
+            failed = study.get_trials(deepcopy=False, states=(TrialState.FAIL,))
+            if failed:
+                study.enqueue_trial(failed[-1].params, skip_if_exists=False)
+            return False
+    return True
+
+
+def run_budgeted_study(
+    study: optuna.Study,
+    objective: Callable[[optuna.Trial, int, float], float],
+    budget: float,
+    tolerance: float,
+    max_trials: int,
+    base_seed: int,
+    should_stop: Callable[[], bool],
+    refit_estimate: Callable[[optuna.trial.FrozenTrial], float],
+    refit_prior: float,
+) -> bool:
+    """Runs trials while the FLOP budget allows another one. Returns False if stopped early.
+
+    The tuning FLOPs (`flops` user attribute of every finished trial, pruned ones included)
+    plus a reserve for the final refit must stay within `(1 + tolerance) * budget`:
+    a new trial starts only if the mean cost of the previous trials still fits, and each trial
+    may spend at most what is left (`objective(trial, seed, flop_budget)` stops training before
+    an epoch that would exceed it). The refit reserve is `refit_estimate(best trial)`, or
+    `refit_prior` before any trial has finished. All decisions depend only on stored trials,
+    so a resumed study repeats them exactly.
+    """
+    limit = (1.0 + tolerance) * budget
+    while True:
+        trials = study.get_trials(deepcopy=False, states=DONE_STATES)
+        if len(trials) >= max_trials:
+            break
+        spent = sum(float(t.user_attrs.get("flops", 0.0)) for t in trials)
+        complete = [t for t in trials if t.state == TrialState.COMPLETE]
+        reserve = refit_estimate(study.best_trial) if complete else refit_prior
+        if trials and spent + spent / len(trials) + reserve > limit:
+            break
+        if trials and limit - spent - reserve <= 0:
+            break
+        if should_stop():
+            return False
+        done = len(trials)
+        study.sampler = optuna.samplers.TPESampler(seed=base_seed + done)
+        remaining = limit - spent - reserve
+        try:
+            study.optimize(
+                lambda t, s=base_seed + done, r=remaining: objective(t, s, r), n_trials=1
+            )
             _log_trial_end(study)
         except TrainingInterrupted:
             failed = study.get_trials(deepcopy=False, states=(TrialState.FAIL,))

@@ -23,6 +23,7 @@ from src.analysis.aggregation import (
     LOSS_METRICS,
     METHOD_LABELS,
     METRIC_LABELS,
+    PRIMARY_METRIC,
     TASK_METRICS,
     combined_loss_ratios,
     combined_rank_table,
@@ -46,6 +47,13 @@ from src.analysis.diagnostics import (
     stability_ratios,
     staged_loss_ratios,
 )
+from src.analysis.standardized import (
+    normalized_results,
+    paired_effect_sizes,
+    pooled_tests,
+    primary_normalized,
+    target_scales,
+)
 from src.analysis.statistics import (
     fold_level_tests,
     friedman,
@@ -55,15 +63,46 @@ from src.analysis.statistics import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-PROPOSED = ("sfo_cka", "sfo_cos")
+PROPOSED = ("sfo_cka", "sfo_cos", "seq_none", "seq_cka", "seq_cos")
 WILCOXON_BASELINES = ("ensemble_none", "sym_cka", "sym_cos", "resnet", "single_resnet")
 WTL_BASELINES = ("ensemble_none", "single_resnet")
 ALPHA = 0.05
 TASK_LABELS = {"classification": "Classification", "regression": "Regression"}
-ENSEMBLES = ("ensemble_none", "sym_cka", "sym_cos", "sfo_cka", "sfo_cos")
+ENSEMBLES = (
+    "ensemble_none",
+    "sym_cka",
+    "sym_cos",
+    "sfo_cka",
+    "sfo_cos",
+    "seq_none",
+    "seq_cka",
+    "seq_cos",
+)
 METHOD_COLORS = {m: f"C{i}" for i, m in enumerate(ENSEMBLES)}
 MEASURE_LABELS = {"cka": r"$\Phi_{\mathrm{CKA}}$", "cosine": r"$\Phi_{\mathrm{Cos}}$"}
 SEARCH_BOUNDS = {"additive_coef": (0.05, 1.0), "orthogonality_weight": (1e-3, 10.0)}
+
+
+class Counts:
+    """Sizes of the analysed run, used in the captions (set in `main`)."""
+
+    clf = reg = folds = seeds = 0
+    tag = ""
+
+    @classmethod
+    def total(cls) -> int:
+        return cls.clf + cls.reg
+
+
+class TaggedDir:
+    """Output directory whose file names get the run tag as a prefix (`--tag`), so the tables
+    of several runs can live side by side in documents/tables."""
+
+    def __init__(self, path: Path, tag: str):
+        self.path, self.tag = path, tag
+
+    def __truediv__(self, name: str) -> Path:
+        return self.path / f"{self.tag}{name}"
 
 
 def parse_args() -> argparse.Namespace:
@@ -80,6 +119,22 @@ def parse_args() -> argparse.Namespace:
         "--baseline",
         default="ensemble_none",
         help="baseline of the within-dataset tests marked in the per-dataset tables",
+    )
+    parser.add_argument("--methods", nargs="*", help="analyse only these methods")
+    parser.add_argument(
+        "--tag",
+        default="",
+        help="prefix of the written table/figure file names and table labels (e.g. compute_a_)",
+    )
+    parser.add_argument(
+        "--rope",
+        type=float,
+        default=0.01,
+        help="region of practical equivalence of the Bayesian signed-rank test, in units of "
+        "the normalized loss (fraction of the trivial predictor's loss)",
+    )
+    parser.add_argument(
+        "--data-dir", default=None, help="dataset cache for the target scales (default: config)"
     )
     return parser.parse_args()
 
@@ -122,7 +177,7 @@ def write_table(
         r"    \centering",
         *([f"    {font}", r"    \setlength{\tabcolsep}{4pt}"] if font else []),
         rf"    \caption{{{caption}}}",
-        rf"    \label{{{label}}}",
+        rf"    \label{{{label.replace('tab:', 'tab:' + Counts.tag, 1)}}}",
         r"    \resizebox{\ifdim\width>\textwidth\textwidth\else\width\fi}{!}{%",
         rf"    \begin{{tabular}}{{{colspec}}}",
         r"        \toprule",
@@ -197,7 +252,8 @@ def per_dataset_table(
     direction = "higher" if higher else "lower"
     caption = (
         f"{TASK_LABELS[task]}: outer-test {METRIC_LABELS[metric]} ({direction} is better), "
-        r"mean $\pm$ standard deviation over 5 outer folds $\times$ 5 seeds. "
+        rf"mean $\pm$ standard deviation over {Counts.folds} outer folds $\times$ "
+        rf"{Counts.seeds} seeds. "
         r"Best mean in bold; $^{\uparrow}$/$^{\downarrow}$: significantly better/worse than "
         f"{METHOD_LABELS[baseline]} (paired $t$-test over fold means, $p < {ALPHA}$)."
     )
@@ -304,13 +360,16 @@ def line_panels(path: Path, data: pd.DataFrame, panels: list[tuple[str, str, str
 
 def similarity_figure(path: Path, matrices: dict[tuple[str, str], np.ndarray]) -> None:
     methods = [m for m in ENSEMBLES if (m, "cka") in matrices]
+    if not methods:
+        return
     fig, axes = plt.subplots(2, len(methods), figsize=(2.1 * len(methods), 3.9), squeeze=False)
     for row, measure in enumerate(("cka", "cosine")):
         off = [matrices[(m, measure)] for m in methods]
-        size = len(off[0])
-        vmax = max(float(a[~np.eye(size, dtype=bool)].max()) for a in off)
+        offdiag = [a[~np.eye(len(a), dtype=bool)] for a in off]
+        vmax = max((float(np.nanmax(o)) for o in offdiag if np.isfinite(o).any()), default=1.0)
         for col, (method, matrix) in enumerate(zip(methods, off, strict=True)):
             ax = axes[row, col]
+            size = len(matrix)
             shown = np.where(np.eye(size, dtype=bool), np.nan, matrix)
             image = ax.imshow(shown, vmin=0, vmax=vmax, cmap="viridis")
             ticks = range(0, size, max(size // 4, 1))
@@ -331,6 +390,9 @@ def hyperparameter_figure(path: Path, params: pd.DataFrame) -> None:
     fig, axes = plt.subplots(1, len(columns), figsize=(3.6 * len(columns), 2.8))
     rng = np.random.default_rng(0)
     for ax, (column, title) in zip(axes, columns, strict=True):
+        if column not in params:
+            ax.axis("off")
+            continue
         methods = [m for m in ENSEMBLES if params.loc[params["method"] == m, column].notna().any()]
         for i, method in enumerate(methods):
             values = params.loc[params["method"] == method, column].dropna()
@@ -350,8 +412,8 @@ def hyperparameter_figure(path: Path, params: pd.DataFrame) -> None:
 def diagnostic_outputs(
     run_dir: Path,
     out_dir: Path,
-    tables_dir: Path,
-    figures_dir: Path,
+    tables_dir: "TaggedDir",
+    figures_dir: "TaggedDir",
     summary: pd.DataFrame,
     df: pd.DataFrame,
     reference: str,
@@ -387,20 +449,32 @@ def diagnostic_outputs(
     sims.to_csv(out_dir / "similarity.csv", index=False)
     similarity_figure(figures_dir / "similarity.pdf", matrices)
     size = int(diag["member"].max())
-    sim_means = sims.groupby(["method", "measure"])["mean_offdiag"].mean()
+    sim_means = (
+        sims.groupby(["method", "measure"])["mean_offdiag"].mean()
+        if len(sims)
+        else pd.Series(dtype=float, index=pd.MultiIndex.from_tuples([], names=["m", "s"]))
+    )
     staged_at = staged.set_index(["task", "method", "member"])["ratio"]
     columns = [(t, m) for t in TASK_METRICS for m in (1, size // 2)]
+
+    def cell(table, key) -> str:
+        value = table.get(key, np.nan) if hasattr(table, "get") else np.nan
+        return f"{value:.3f}" if np.isfinite(value) else "--"
+
     body = []
-    for method in ENSEMBLES:
+    present = set(diag["method"])
+    for method in [m for m in ENSEMBLES if m in present]:
         cells = [METHOD_LABELS[method]]
-        cells += [f"{staged_at[(t, method, m)]:.3f}" for t, m in columns]
-        cells += [f"{sim_means[(method, measure)]:.3f}" for measure in ("cka", "cosine")]
+        cells += [cell(staged_at, (t, method, m)) for t, m in columns]
+        cells += [cell(sim_means, (method, measure)) for measure in ("cka", "cosine")]
         body.append(" & ".join(cells) + r" \\")
     write_table(
         tables_dir / "ensemble_diagnostics.tex",
         rf"Ensemble diagnostics. Staged loss of the first $m$ members relative to the full "
-        rf"ensemble of $M = {size}$ (NLL for classification, RMSE for regression; geometric "
-        r"mean over runs and datasets), and the mean off-diagonal pairwise CKA and squared "
+        rf"ensemble of up to $M = {size}$ members (NLL for classification, RMSE for regression; "
+        r"geometric mean over runs and datasets; sequential ensembles: relative to the members "
+        r"kept in each run, -- if no run kept $m$ members), and the mean off-diagonal pairwise "
+        r"CKA and squared "
         r"cosine similarity of the members' penultimate representations on the outer test "
         r"fold (mean over all runs).",
         "tab:ensemble_diagnostics",
@@ -431,9 +505,10 @@ def diagnostic_outputs(
         tables_dir / "stability.tex",
         "Stability: geometric mean over datasets of the standard deviation of the primary metric "
         f"(NLL / RMSE) relative to {METHOD_LABELS[reference]} (values below 1 are more stable). "
-        r"$\sigma$: over all $25$ fold--seed results; $\sigma_{\text{fold}}$: over the $5$ "
-        r"fold means; $\bar{\sigma}_{\text{seed}}$: mean over folds of the standard deviation "
-        r"over the $5$ seeds.",
+        rf"$\sigma$: over all ${Counts.folds * Counts.seeds}$ fold--seed results; "
+        rf"$\sigma_{{\text{{fold}}}}$: over the ${Counts.folds}$ fold means; "
+        r"$\bar{\sigma}_{\text{seed}}$: mean over folds of the standard deviation over the "
+        rf"${Counts.seeds}$ seeds.",
         "tab:stability",
         "lcccccc",
         r"\textbf{Method} & \multicolumn{3}{c}{\textbf{Classification (NLL)}} & "
@@ -446,25 +521,35 @@ def diagnostic_outputs(
     cost = cost_summary(run_dir, reference)
     cost.to_csv(out_dir / "cost.csv", index=False)
     body = []
+    has_flops = cost["train_flops_median"].notna().any()
     for _, r in cost.iterrows():
-        body.append(
+        row = (
             f"{METHOD_LABELS[r['method']]} & {r['n_params_median']:,.0f} & "
             f"{r['n_params_ratio']:.2f} & {r['epochs_median']:.1f} & {r['epochs_ratio']:.2f} & "
-            f"{r['train_seconds_median']:.1f} & {r['train_seconds_ratio']:.2f} \\\\"
+            f"{r['train_seconds_median']:.1f} & {r['train_seconds_ratio']:.2f}"
         )
+        if has_flops:
+            flops = r["train_flops_median"]
+            row += f" & {sci(flops) if np.isfinite(flops) else '--'} & "
+            row += f"{r['train_flops_ratio']:.2f}" if np.isfinite(r["train_flops_ratio"]) else "--"
+        body.append(row + " \\\\")
     write_table(
         tables_dir / "cost.tex",
-        "Computational cost of the final refits: median over all $300$ refits per method, and "
+        "Computational cost of the final refits: median over all "
+        f"${Counts.total() * Counts.folds * Counts.seeds}$ refits per method, and "
         "geometric mean over datasets of the per-dataset mean relative to "
         f"{METHOD_LABELS[reference]} ($\\times$ref). Training time is the wall-clock time of "
         "the refit on a GPU.",
         "tab:cost",
-        "lcccccc",
+        "lcccccc" + ("cc" if has_flops else ""),
         r"\textbf{Method} & \multicolumn{2}{c}{\textbf{Trainable parameters}} & "
         r"\multicolumn{2}{c}{\textbf{Refit epochs}} & "
-        r"\multicolumn{2}{c}{\textbf{Training time [s]}} \\ "
-        r"\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} & "
-        + " & ".join(["median", r"$\times$ref"] * 3),
+        r"\multicolumn{2}{c}{\textbf{Training time [s]}}"
+        + (r" & \multicolumn{2}{c}{\textbf{Training FLOPs}}" if has_flops else "")
+        + r" \\ \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} "
+        + (r"\cmidrule(lr){8-9} " if has_flops else "")
+        + "& "
+        + " & ".join(["median", r"$\times$ref"] * (4 if has_flops else 3)),
         body,
     )
 
@@ -477,6 +562,10 @@ def diagnostic_outputs(
         ("orthogonality_weight", r"$\lambda$", sci),
         ("best_epoch", r"$e^\star$", lambda v: f"{v:.0f}"),
     ]
+    if "n_members" in params and params["n_members"].notna().any():
+        columns.append(("n_members", r"$M^\star$", lambda v: f"{v:.1f}"))
+    if "member_width" in params and params["member_width"].notna().any():
+        columns.append(("member_width", "width", lambda v: f"{v:.2f}"))
     body = []
     for method in ordered_methods(params["method"].unique()):
         sub = params[params["method"] == method]
@@ -487,13 +576,14 @@ def diagnostic_outputs(
         body.append(" & ".join(cells) + r" \\")
     write_table(
         tables_dir / "hyperparameters.tex",
-        r"Selected hyperparameters: median and [first, third] quartile over the $60$ "
-        r"dataset--fold pairs. $\eta$: learning rate, $\gamma$: weight decay, $\nu$: additive "
+        r"Selected hyperparameters: median and [first, third] quartile over the "
+        rf"${Counts.total() * Counts.folds}$ dataset--fold pairs. $\eta$: learning rate, "
+        r"$\gamma$: weight decay, $\nu$: additive "
         r"coefficient, $\lambda$: penalty weight, $e^\star$: best inner-validation epoch (the "
         r"refit length). The Stage~1 ResNet uses the fixed $\eta = 10^{-3}$, "
         r"$\gamma = 10^{-4}$.",
         "tab:hyperparameters_selected",
-        "lccccc",
+        "l" + "c" * len(columns),
         r"\textbf{Method} & " + " & ".join(label for _, label, _ in columns),
         body,
         font=r"\small",
@@ -509,6 +599,176 @@ def diagnostic_outputs(
     print(cost.round(2).to_string(index=False))
 
 
+# ---------- §7.4 extensions: standardized tests, extra metrics, robustness ----------
+EXTRA_CLF = ("ece", "brier", "misclf_auroc")
+EXTRA_LABELS = {"ece": "ECE", "brier": "Brier", "misclf_auroc": "Misclf. AUROC"}
+CORRUPTIONS = ("noise0.1", "noise0.3", "miss0.1", "miss0.3")
+CORRUPTION_LABELS = {
+    "noise0.1": r"noise $0.1\sigma$",
+    "noise0.3": r"noise $0.3\sigma$",
+    "miss0.1": r"10\% missing",
+    "miss0.3": r"30\% missing",
+}
+
+
+def standardized_outputs(
+    run_dir: Path,
+    out_dir: Path,
+    tables_dir,
+    df: pd.DataFrame,
+    methods: list[str],
+    reference: str,
+    rope: float,
+    data_dir: Path | None,
+) -> None:
+    """Losses normalized by the trivial predictor, effect sizes and pooled tests (all
+    datasets of both tasks together)."""
+    scales = target_scales(run_dir, sorted(df["dataset"].unique()), data_dir)
+    norm = normalized_results(df, scales)
+    primary = primary_normalized(norm)
+    effects = paired_effect_sizes(primary, reference)
+    effects.to_csv(out_dir / "effect_sizes.csv", index=False)
+    pooled = pooled_tests(primary, reference, rope)
+    pooled.to_csv(out_dir / "pooled_tests.csv", index=False)
+    means = primary.groupby(["dataset", "method"])["value"].mean().unstack()
+    body = []
+    for method in methods:
+        if method == reference:
+            continue
+        r = pooled[pooled["method"] == method].iloc[0]
+        dz = effects.loc[effects["method"] == method, "d_z"]
+        body.append(
+            f"{METHOD_LABELS[method]} & {means[method].mean():.4f} & "
+            f"{100 * r['mean_diff']:+.2f} & {dz.median():+.2f} & "
+            f"{r['n_better']}/{r['N']} & {fmt_p(r['p'])} & {fmt_p(r['p_holm'])} & "
+            f"{r['p_better']:.2f} & {r['p_rope']:.2f} & {r['p_worse']:.2f} \\\\"
+        )
+    write_table(
+        tables_dir / "standardized.tex",
+        "Standardized comparison over all "
+        f"{Counts.total()} datasets against {METHOD_LABELS[reference]}. Losses are divided by "
+        "the loss of the trivial predictor (NLL by the entropy of the class prior, RMSE by the "
+        r"standard deviation of the target). $\bar{L}$: mean normalized loss; $\Delta$: mean "
+        "difference to the reference in percentage points of the trivial loss (negative is "
+        r"better); $d_z$: median over datasets of the paired effect size over the "
+        f"{Counts.folds * Counts.seeds} fold--seed pairs; better: datasets with a lower loss; "
+        "$p$, $p_{\\text{Holm}}$: two-sided Wilcoxon signed-rank test over datasets; "
+        "$P(<)$, $P(=)$, $P(>)$: posterior probabilities of the Bayesian signed-rank test "
+        f"(better, practically equivalent within $\\pm{rope:g}$, worse).",
+        "tab:standardized",
+        "lccccccccc",
+        r"\textbf{Method} & $\bar{L}$ & $\Delta$ [pp] & $d_z$ & better & $p$ & "
+        r"$p_{\text{Holm}}$ & $P(<)$ & $P(=)$ & $P(>)$",
+        body,
+        font=r"\small",
+    )
+    print(f"\nStandardized pooled tests vs {reference} (ROPE {rope}):")
+    print(pooled.round(4).to_string(index=False))
+
+
+def extra_metric_outputs(out_dir: Path, tables_dir, df: pd.DataFrame, methods: list[str]) -> None:
+    """Calibration / uncertainty (classification) and robustness to corrupted test features:
+    means over all runs of each dataset, then over datasets. Skipped if the run has none."""
+    metrics = set(df["metric"])
+    clf = [m for m in EXTRA_CLF if m in metrics]
+    if clf:
+        sub = df[(df["task"] == "classification") & df["metric"].isin(clf)]
+        per_dataset = sub.groupby(["metric", "dataset", "method"])["value"].mean()
+        table = per_dataset.groupby(["metric", "method"]).mean().unstack(0)
+        table.to_csv(out_dir / "calibration.csv")
+        present = [m for m in methods if m in table.index]
+        cells = {
+            metric: bold_extreme(
+                [float(table.loc[m, metric]) for m in present],
+                ".4f",
+                lowest=metric not in HIGHER_IS_BETTER and metric != "misclf_auroc",
+            )
+            for metric in clf
+        }
+        body = [
+            " & ".join([METHOD_LABELS[m], *[cells[c][i] for c in clf]]) + r" \\"
+            for i, m in enumerate(present)
+        ]
+        write_table(
+            tables_dir / "calibration.tex",
+            f"Calibration and uncertainty on the {Counts.clf} classification datasets (mean over "
+            "datasets of the mean over all runs). ECE: expected calibration error of the top "
+            "label (15 equal-width bins, lower is better); Brier: multiclass Brier score (lower "
+            "is better); Misclf.\\ AUROC: AUROC of the maximum predicted probability for "
+            "separating correctly from incorrectly classified test samples (higher is better).",
+            "tab:calibration",
+            "l" + "c" * len(clf),
+            r"\textbf{Method} & " + " & ".join(EXTRA_LABELS[c] for c in clf),
+            body,
+        )
+        print("\nCalibration / uncertainty:")
+        print(table.loc[present].round(4).to_string())
+
+    corrupted = [c for c in CORRUPTIONS if any(m.endswith("@" + c) for m in metrics)]
+    if not corrupted:
+        return
+    rows = []
+    for task, primary in PRIMARY_METRIC.items():
+        base = df[(df["task"] == task) & (df["metric"] == primary)]
+        clean = base.set_index(["dataset", "fold", "method", "seed"])["value"]
+        for corruption in corrupted:
+            cur = df[(df["task"] == task) & (df["metric"] == f"{primary}@{corruption}")]
+            cur = cur.set_index(["dataset", "fold", "method", "seed"])["value"]
+            ratio = (cur / clean.reindex(cur.index)).dropna()
+            per_dataset = ratio.groupby(level=["dataset", "method"]).mean()
+            for method, value in (
+                per_dataset.groupby(level="method")
+                .agg(lambda v: float(np.exp(np.log(v).mean())))
+                .items()
+            ):
+                rows.append(
+                    {"task": task, "corruption": corruption, "method": method, "ratio": value}
+                )
+    robust = pd.DataFrame(rows)
+    robust.to_csv(out_dir / "robustness.csv", index=False)
+    lookup = robust.set_index(["task", "corruption", "method"])["ratio"]
+    columns = [(t, c) for t in PRIMARY_METRIC for c in corrupted]
+    present = [m for m in methods if m in set(robust["method"])]
+    cells = {
+        c: bold_extreme([float(lookup.get((*c, m), np.nan)) for m in present], ".3f", lowest=True)
+        for c in columns
+    }
+    body = [
+        " & ".join([METHOD_LABELS[m], *[cells[c][i] for c in columns]]) + r" \\"
+        for i, m in enumerate(present)
+    ]
+    n = len(corrupted)
+    write_table(
+        tables_dir / "robustness.tex",
+        "Robustness to corrupted test features: loss on the corrupted outer test fold relative "
+        "to the clean one (geometric mean over datasets of the mean over runs; lower is more "
+        r"robust). Noise: Gaussian noise with $0.1\sigma$ / $0.3\sigma$ of the training "
+        "standard deviation added to the numerical features; missing: that fraction of the "
+        "feature values removed and imputed by the fitted preprocessing.",
+        "tab:robustness",
+        "l" + "c" * len(columns),
+        rf"\textbf{{Method}} & \multicolumn{{{n}}}{{c}}{{\textbf{{Classification (NLL)}}}} & "
+        rf"\multicolumn{{{n}}}{{c}}{{\textbf{{Regression (RMSE)}}}} \\ "
+        rf"\cmidrule(lr){{2-{n + 1}}} \cmidrule(lr){{{n + 2}-{2 * n + 1}}} & "
+        + " & ".join(CORRUPTION_LABELS[c] for _, c in columns),
+        body,
+        font=r"\small",
+    )
+    print("\nRobustness (corrupted / clean loss):")
+    print(robust.pivot_table(index="method", columns=["task", "corruption"]).round(3))
+
+
+def sequential_outputs(out_dir: Path, df: pd.DataFrame, params: pd.DataFrame) -> None:
+    """Number of members kept by the sequential ensembles (refits and HPO selections)."""
+    kept = df[(df["metric"] == "n_members") & df["method"].str.startswith("seq_")]
+    if kept.empty:
+        return
+    summary = kept.groupby(["task", "method"])["value"].describe()[["mean", "min", "50%", "max"]]
+    summary.to_csv(out_dir / "sequential_members.csv")
+    print("\nSequential ensembles, members kept in the refits:")
+    print(summary.round(2).to_string())
+
+
 def main() -> None:
     args = parse_args()
     run_dir = resolve(args.run)
@@ -519,13 +779,27 @@ def main() -> None:
     )
     for d in (out_dir, tables_dir, figures_dir):
         d.mkdir(parents=True, exist_ok=True)
+    tables_dir, figures_dir = TaggedDir(tables_dir, args.tag), TaggedDir(figures_dir, args.tag)
 
-    df = load_metrics(run_dir)
+    df = load_metrics(run_dir, args.methods)
     datasets = {task: task_datasets(df, task) for task in TASK_METRICS}
     methods = ordered_methods(df["method"].unique())
     print(f"{len(df)} rows | methods: {', '.join(methods)}")
     for task, names in datasets.items():
         print(f"{task}: {', '.join(names)}")
+    Counts.clf, Counts.reg = len(datasets["classification"]), len(datasets["regression"])
+    Counts.folds, Counts.seeds = int(df["fold"].nunique()), int(df["seed"].nunique())
+    Counts.tag = args.tag
+    # Runs without some of the default baselines (e.g. the compute-matched runs have no
+    # Stage-1 ResNet): fall back to the methods that are there.
+    if args.reference not in methods:
+        args.reference = "resnet" if "resnet" in methods else methods[0]
+        print(f"reference method not in the run; using {args.reference}")
+    if args.baseline not in methods:
+        args.baseline = args.reference
+    global WTL_BASELINES, WILCOXON_BASELINES
+    WTL_BASELINES = tuple(b for b in WTL_BASELINES if b in methods) or (args.reference,)
+    WILCOXON_BASELINES = tuple(b for b in WILCOXON_BASELINES if b in methods)
 
     # ----- within-dataset aggregation and fold-level tests -----
     summary = within_dataset(df)
@@ -582,9 +856,9 @@ def main() -> None:
     ]
     write_table(
         tables_dir / "mean_ranks.tex",
-        "Mean rank of each method (1 = best) over the 6 classification datasets, the 6 "
-        "regression datasets, and all 12 datasets (ranked by NLL for classification and RMSE "
-        "for regression).",
+        f"Mean rank of each method (1 = best) over the {Counts.clf} classification datasets, "
+        f"the {Counts.reg} regression datasets, and all {Counts.total()} datasets (ranked by NLL "
+        "for classification and RMSE for regression).",
         "tab:mean_ranks",
         "l" + "c" * len(columns),
         r"\textbf{Method} & \multicolumn{3}{c}{\textbf{Classification}} & "
@@ -692,7 +966,8 @@ def main() -> None:
         tables_dir / "win_tie_loss.tex",
         "Win/tie/loss counts over datasets against the baselines: a win (loss) is a "
         "significantly better (worse) result in the paired $t$-test over the 5 fold means "
-        rf"($p < {ALPHA}$), otherwise a tie. 6 datasets per metric.",
+        rf"($p < {ALPHA}$), otherwise a tie. {Counts.clf} classification and {Counts.reg} "
+        "regression datasets.",
         "tab:win_tie_loss",
         "l" + "c" * len(metric_order),
         r"\textbf{Method} & " + " & ".join(rf"\textbf{{{METRIC_LABELS[m]}}}" for m in metric_order),
@@ -700,7 +975,7 @@ def main() -> None:
     )
 
     # ----- Wilcoxon signed-rank tests with Holm correction -----
-    pairs = [(p, b) for p in PROPOSED for b in WILCOXON_BASELINES if p in methods and b in methods]
+    pairs = [(p, b) for p in PROPOSED for b in WILCOXON_BASELINES if p in methods and b != p]
     wilcoxon_parts = []
     for task, metrics in TASK_METRICS.items():
         for metric in metrics:
@@ -727,11 +1002,12 @@ def main() -> None:
         body.append(" & ".join(cells) + r" \\")
     write_table(
         tables_dir / "wilcoxon.tex",
-        "Two-sided Wilcoxon signed-rank tests of the SFOvTSGM ensembles against the baselines "
-        "over datasets: number of datasets on which the SFOvTSGM ensemble is better, raw "
-        "$p$-value, and Holm-adjusted $p$-value (family: the 10 comparisons of one column "
-        "group). Classification uses NLL and regression RMSE ($N = 6$); the combined test uses "
-        f"the loss ratios relative to {METHOD_LABELS[args.reference]} ($N = 12$).",
+        "Two-sided Wilcoxon signed-rank tests of the proposed ensembles against the baselines "
+        "over datasets: number of datasets on which the proposed ensemble is better, raw "
+        f"$p$-value, and Holm-adjusted $p$-value (family: the {len(pairs)} comparisons of one "
+        f"column group). Classification uses NLL ($N = {Counts.clf}$) and regression RMSE "
+        f"($N = {Counts.reg}$); the combined test uses the loss ratios relative to "
+        f"{METHOD_LABELS[args.reference]} ($N = {Counts.total()}$).",
         "tab:wilcoxon",
         "l" + "ccc" * len(scopes),
         r"\textbf{Comparison} & \multicolumn{3}{c}{\textbf{Classification (NLL)}} & "
@@ -765,7 +1041,19 @@ def main() -> None:
         .to_string(index=False)
     )
     diagnostic_outputs(run_dir, out_dir, tables_dir, figures_dir, summary, df, args.reference)
-    print(f"\nWritten: {out_dir}, {tables_dir}, {figures_dir}")
+    standardized_outputs(
+        run_dir,
+        out_dir,
+        tables_dir,
+        df,
+        methods,
+        args.reference,
+        args.rope,
+        resolve(args.data_dir) if args.data_dir else None,
+    )
+    extra_metric_outputs(out_dir, tables_dir, df, methods)
+    sequential_outputs(out_dir, df, load_best_params(run_dir))
+    print(f"\nWritten: {out_dir}, {tables_dir.path}, {figures_dir.path}")
 
 
 if __name__ == "__main__":

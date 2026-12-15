@@ -1,0 +1,88 @@
+# Compute-matched comparison, variant (a): every Stage 2 method gets, per (dataset, fold), the
+# FLOPs that the unconstrained tuned ResNet spends on its Stage 2 HPO plus its refit
+# (re-measured here as the method `resnet_ref`, because the studies of results/main have no
+# FLOP records). Each method's HPO stops starting trials, cuts the running trial, and caps the
+# refit so that the total stays within (1 + tolerance) of the budget.
+# The Stage 1 backbone is taken from results/main: run this after the Stage 1 HPO of all 24
+# datasets in results/main has finished.
+#   uv run python -m src.scripts.train_orchestrator --config configs/compute_a.yaml --workers 12
+
+run_name: compute_a
+results_dir: "{project_dir}/results"
+data_dir: "{project_dir}/data"
+device: auto
+save_models: false
+
+master_seed: 42         # CV splits, max_samples subsampling, TPE sampler
+n_outer_folds: 5
+refit_seeds: [42, 67, 69, 228, 2137]
+
+training:
+  optimizer: AdamW
+  max_epochs: 200
+  patience: 16
+  batch_size: 1024
+
+hpo:
+  stage1_trials: 40     # single_resnet backbone search
+  stage2_trials: 30     # per stage 2 method
+  stage1_lr: 1.0e-3     # Stage 1 tunes only the architecture
+  stage1_wd: 1.0e-4
+  hidden_dims: [64, 128, 256]
+  ensemble_size: 8
+  pruner_warmup: 10     # MedianPruner warmup epochs
+
+checkpoint:
+  every_n_epochs: 5     # refit training-state checkpoints
+  time_budget_hours: null   # stop gracefully (resumable) after this many hours
+
+openml_links: "{project_dir}/data/links.csv"
+
+datasets:
+  covertype:
+    max_samples: 50000
+  Higgs:
+    max_samples: 94016  # 940k rows on OpenML; the 10% subsample declared in the plan
+
+run_datasets:
+  # regression
+  - california
+  - house_16H
+  - diamonds
+  - elevators
+  - Ailerons
+  - Bike_Sharing_Demand
+  - abalone
+  - cpu_act
+  - Brazilian_houses
+  - house_sales
+  - MiamiHousing2016
+  - superconduct
+  # classification
+  - electricity
+  - credit
+  - default-of-credit-card-clients
+  - covertype
+  - pol
+  - MiniBooNE
+  - eye_movements
+  - MagicTelescope
+  - bank-marketing
+  - jannis
+  - Higgs
+  - compass
+
+budget:
+  mode: full           # B = Stage 2 HPO + refit FLOPs of the unconstrained resnet
+  reference: resnet_ref
+  tolerance: 0.03
+  max_trials: 200      # upper bound on the trials of one budgeted study
+backbone_source: "{project_dir}/results/main"
+
+models:
+  - resnet
+  - ensemble_none
+  - sym_cka
+  - sfo_cka
+  - seq_none
+  - seq_cka

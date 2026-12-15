@@ -1,0 +1,89 @@
+# Main run extended to all 24 datasets of the plan, with the sequential-boosting ensembles.
+# It continues results/main (same run_name and the same result-affecting settings), so the
+# finished HPO studies and refits of the first 12 datasets are kept.
+#
+# Once, before the first run of the new code (converts optuna.db to per-study files):
+#   uv run python -m src.scripts.split_optuna_db --run results/main
+# Download the new datasets on a node with internet access:
+#   uv run python -m src.scripts.train_orchestrator --config configs/main_24.yaml --stages data
+# Then (resumable; `extra` adds the new metrics to the refits of the old code version):
+#   uv run python -m src.scripts.train_orchestrator --config configs/main_24.yaml \
+#       --stages hpo,refit,extra --workers 12
+
+run_name: main
+results_dir: "{project_dir}/results"
+data_dir: "{project_dir}/data"
+device: auto            # auto | cpu | cuda | cuda:1 ...
+save_models: false      # also store final model weights per (dataset, fold, method, seed)
+
+master_seed: 42         # CV splits, max_samples subsampling, TPE sampler
+n_outer_folds: 5
+refit_seeds: [42, 67, 69, 228, 2137]
+
+# ---- result-affecting settings: must equal those stored in results/main ----
+training:
+  optimizer: AdamW
+  max_epochs: 200
+  patience: 16
+  batch_size: 1024
+
+hpo:
+  stage1_trials: 40     # single_resnet backbone search
+  stage2_trials: 30     # per stage 2 method
+  stage1_lr: 1.0e-3     # Stage 1 tunes only the architecture
+  stage1_wd: 1.0e-4
+  hidden_dims: [64, 128, 256]
+  ensemble_size: 8
+  pruner_warmup: 10     # MedianPruner warmup epochs
+# -----------------------------------------------------------------------------
+
+checkpoint:
+  every_n_epochs: 5     # refit training-state checkpoints
+  time_budget_hours: null   # stop gracefully (resumable) after this many hours
+
+openml_links: "{project_dir}/data/links.csv"
+
+datasets:
+  covertype:
+    max_samples: 50000
+  Higgs:
+    max_samples: 94016  # 940k rows on OpenML; the 10% subsample declared in the plan
+
+run_datasets:
+  # regression
+  - california
+  - house_16H
+  - diamonds
+  - elevators
+  - Ailerons
+  - Bike_Sharing_Demand
+  - abalone
+  - cpu_act
+  - Brazilian_houses
+  - house_sales
+  - MiamiHousing2016
+  - superconduct
+  # classification
+  - electricity
+  - credit
+  - default-of-credit-card-clients
+  - covertype
+  - pol
+  - MiniBooNE
+  - eye_movements
+  - MagicTelescope
+  - bank-marketing
+  - jannis
+  - Higgs
+  - compass
+
+models:
+  - resnet
+  - ensemble_none
+  - sym_cka
+  - sym_cos
+  - sfo_cka
+  - sfo_cos
+  - seq_none
+  - seq_cka
+  - seq_cos
