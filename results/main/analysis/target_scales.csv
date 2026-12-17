@@ -1,0 +1,13 @@
+dataset,kind,scale
+Ailerons,std,0.00040778773836791515
+Bike_Sharing_Demand,std,181.38238525390625
+MiniBooNE,entropy,0.6931471805599453
+california,std,0.3562031090259552
+covertype,entropy,0.6931471805599453
+credit,entropy,0.6931471805599453
+default-of-credit-card-clients,entropy,0.6931471805599453
+diamonds,std,1.0141018629074097
+electricity,entropy,0.6931471805599453
+elevators,std,0.0067168716341257095
+house_16H,std,0.8757805824279785
+pol,entropy,0.6931471805599453

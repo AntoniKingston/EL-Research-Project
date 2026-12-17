@@ -46,6 +46,7 @@ extend-select = [
     "I",    # isort (import sorting)
     "UP",   # pyupgrade (modernize code)
     "B",    # bugbear (catch bugs)
+    "BLE",  # blind except (explicit, so every ruff version agrees on `noqa: BLE001`)
     "SIM",  # flake8-simplify (simplify code)
     "NPY",  # NumPy-specific rules
     "RUF",  # Ruff-specific rules

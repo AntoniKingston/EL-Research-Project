@@ -1,0 +1,30 @@
+# The full experiment suite of the follow-up study (report section "Future Work"): the runs
+# below are executed in this order by src/scripts/run_suite.py. They stay separate run configs
+# because they differ in result-affecting settings (batch size, FLOP budget, training-set size)
+# and each has its own, independently resumable directory results/<run_name>/.
+#
+# Once, on a node with internet access (converts results/main, downloads datasets, writes splits):
+#   python -m src.scripts.run_suite --config configs/full_suite.yaml --prepare
+# Then:
+#   sbatch jobs/full_suite.sh
+
+workers: 12               # processes sharing the GPU(s); overridden by --workers
+threads_per_worker: 1     # keep at 1: results/main was computed with one torch thread
+
+runs:
+  # 24 datasets x (7 existing methods + seq_none, seq_cka, seq_cos); extends results/main.
+  # `extra` adds calibration / robustness / FLOPs to the refits of the old code version.
+  - config: configs/main_24.yaml
+    stages: hpo,refit,extra
+
+  # Compute-matched comparison. After main_24, whose Stage 1 backbones they reuse.
+  - config: configs/compute_a.yaml    # budget: FLOPs of the fully tuned ResNet
+    stages: hpo,refit
+  - config: configs/compute_b.yaml    # budget: FLOPs to reach 70% of its improvement
+    stages: hpo,refit
+
+  # Smaller training sets (6 datasets, 1000 / 5000 training rows per outer fold).
+  - config: configs/small_1000.yaml
+    stages: hpo,refit
+  - config: configs/small_5000.yaml
+    stages: hpo,refit

@@ -123,6 +123,9 @@ itself after a graceful stop. Worker logs go to `logs/<timestamp>_<job>_w<k>.log
 
 ### Experiment configs
 
+* `configs/full_suite.yaml` – the whole suite: lists the runs below in execution order. Prepare
+  it once on a node with internet access (`python -m src.scripts.run_suite --prepare`), then
+  `sbatch jobs/full_suite.sh`, which resubmits itself until every run is finished.
 * `configs/main_24.yaml` – extends `results/main` to all 24 datasets and adds the sequential
   boosting ensembles `seq_none`, `seq_cka`, `seq_cos` (members trained one after another,
   predecessors frozen, per-member early stopping, ensemble size chosen on validation data).
