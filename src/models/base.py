@@ -39,6 +39,7 @@ class _FitState:
     # FLOPs of this phase so far, and the measured cost of one training step / one validation
     # pass (measured on the first step and pass, see `TabularModel._run_phase`).
     flops: float = 0.0
+    extra_flops: float = 0.0
     step_flops: float | None = None
     eval_flops: float | None = None
     budget_stopped: bool = False
@@ -147,6 +148,7 @@ class TabularModel(nn.Module):
         self.loss_history: dict[str, list[float]] = {"train_loss": [], "val_loss": []}
         self.flops = 0.0
         self.phase_step_flops: list[float] = []
+        self.phase_extra_flops: list[float] = []
         self.flop_budget_exhausted = False
 
     def _format_output(self, out: torch.Tensor) -> torch.Tensor:
@@ -271,6 +273,7 @@ class TabularModel(nn.Module):
     def _finish_fit(self, ctx: FitContext, states: list[_FitState]) -> None:
         self.flops = ctx.spent
         self.phase_step_flops = [s.step_flops or 0.0 for s in states]
+        self.phase_extra_flops = [s.extra_flops for s in states]
         self.flop_budget_exhausted = any(s.budget_stopped for s in states)
         if ctx.checkpoint_path is not None:
             ctx.checkpoint_path.unlink(missing_ok=True)
@@ -285,7 +288,7 @@ class TabularModel(nn.Module):
         # Drop the incomplete last batch: BatchNorm and batch-wise similarity
         # penalties are unstable on tiny batches.
         n_batches = max(n // batch_size, 1)
-        state = _FitState()
+        state = _FitState(extra_flops=phase.extra_flops)
         ctx.spent += phase.extra_flops
 
         if ctx.resume is not None and ctx.resume.get("phase", 0) == phase.index:
@@ -293,6 +296,7 @@ class TabularModel(nn.Module):
             self.load_state_dict(saved["model"])
             opt.load_state_dict(saved["optimizer"])
             state = _FitState(**saved["state"])
+            state.extra_flops = phase.extra_flops
             _restore_rng_state(saved["rng"])
             log.log(
                 VERBOSE,

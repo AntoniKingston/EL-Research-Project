@@ -16,6 +16,7 @@ averaged and tested over all datasets. On top of that:
     practical equivalence (ROPE): P(method better), P(practically equivalent), P(worse).
 """
 
+import json
 from pathlib import Path
 from typing import cast
 
@@ -43,7 +44,15 @@ def target_scales(run_dir: Path, datasets: list[str], data_dir: Path | None = No
     from src.config_readers.config_reader import ConfigReader
 
     reader = ConfigReader()
-    raw = yaml.safe_load((run_dir / "config.yaml").read_text())
+    raw = yaml.safe_load((run_dir / "config.yaml").read_text(encoding="utf-8")) or {}
+    fp_path = run_dir / "config_fingerprint.json"
+    if fp_path.exists():
+        fp_datasets = json.loads(fp_path.read_text(encoding="utf-8")).get("datasets") or {}
+        raw_datasets = dict(raw.get("datasets") or {})
+        for name, spec in fp_datasets.items():
+            raw_datasets[name] = {**spec, **(raw_datasets.get(name) or {})}
+        if raw_datasets:
+            raw["datasets"] = raw_datasets
     # A run directory copied from the cluster stores cluster paths: use the local project.
     local = {
         "data_dir": reader.project_root / "data",

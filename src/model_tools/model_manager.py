@@ -42,6 +42,51 @@ def suggest_optimization(trial: optuna.Trial) -> dict[str, Any]:
     }
 
 
+def _aggregate_refit_schedule(
+    models: list[TabularModel], best_epochs: list[int]
+) -> tuple[int, list[int], list[float], list[float], dict[str, Any]]:
+    """Aggregates refit epochs, per-phase FLOP costs and refit attributes over inner splits."""
+    first = models[0]
+    if len(models) == 1:
+        attrs = first.refit_attrs()
+        phase_epochs = list(attrs.get("member_epochs", [first.best_epoch]))
+        return (
+            first.best_epoch,
+            phase_epochs,
+            list(first.phase_step_flops),
+            list(first.phase_extra_flops),
+            attrs,
+        )
+
+    first_attrs = first.refit_attrs()
+    if "member_epochs" in first_attrs:
+        schedules = [list(m.refit_attrs().get("member_epochs") or [m.best_epoch]) for m in models]
+        n_members = max(1, round(float(np.median([len(s) for s in schedules]))))
+        member_epochs = [
+            max(1, int(np.median([s[i] for s in schedules if len(s) > i])))
+            for i in range(n_members)
+        ]
+        step_flops = [
+            next((m.phase_step_flops[i] for m in models if len(m.phase_step_flops) > i), 0.0)
+            for i in range(n_members)
+        ]
+        extra_flops = [
+            next((m.phase_extra_flops[i] for m in models if len(m.phase_extra_flops) > i), 0.0)
+            for i in range(n_members)
+        ]
+        attrs = {**first_attrs, "member_epochs": member_epochs, "n_members": n_members}
+        return sum(member_epochs), member_epochs, step_flops, extra_flops, attrs
+
+    best_epoch = max(1, int(np.median(best_epochs)))
+    return (
+        best_epoch,
+        [best_epoch],
+        list(first.phase_step_flops),
+        list(first.phase_extra_flops),
+        first_attrs,
+    )
+
+
 class IModelManager(ABC):
     """Defines one method: its search space (`suggest`) and how to build it (`build`).
 
@@ -94,10 +139,13 @@ class IModelManager(ABC):
         log.log(VERBOSE, "    trial %d (seed %d): %s", trial.number, seed, params)
         lr, wd = self.optimization_params(params, ctx)
         scores, best_epochs, flops = [], [], 0.0
-        first: TabularModel | None = None
+        models: list[TabularModel] = []
         for r, split in enumerate(splits):
             set_seed(seed)
-            remaining = None if flop_budget is None else flop_budget - flops
+            splits_left = len(splits) - r
+            split_budget = (
+                None if flop_budget is None else max((flop_budget - flops) / splits_left, 0.0)
+            )
             score, model = fold_score(
                 lambda: self.build(params, backbone, ctx, seed),
                 split,
@@ -106,23 +154,23 @@ class IModelManager(ABC):
                 wd,
                 trial if r == 0 else None,
                 should_stop,
-                remaining,
+                split_budget,
                 flops,
             )
             scores.append(score)
             best_epochs.append(model.best_epoch)
             flops += model.flops
-            if first is None:
-                first = model
-        assert first is not None
-        best_epoch = int(np.median(best_epochs)) if len(splits) > 1 else first.best_epoch
+            models.append(model)
+        best_epoch, phase_epochs, step_flops, extra_flops, refit_attrs = _aggregate_refit_schedule(
+            models, best_epochs
+        )
         trial.set_user_attr("best_epoch", best_epoch)
         trial.set_user_attr("flops", flops)
-        trial.set_user_attr("step_flops", first.phase_step_flops)
+        trial.set_user_attr("step_flops", step_flops)
+        trial.set_user_attr("extra_flops", extra_flops)
         trial.set_user_attr("n_train", len(splits[0].X_train))
-        for key, value in first.refit_attrs().items():
+        for key, value in refit_attrs.items():
             trial.set_user_attr(key, value)
-        phase_epochs = first.refit_attrs().get("member_epochs", [best_epoch])
         trial.set_user_attr("phase_epochs", phase_epochs)
         return float(np.mean(scores))
 

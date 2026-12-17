@@ -46,7 +46,12 @@ def friedman(ranks: pd.DataFrame) -> dict[str, float]:
 
 
 def nemenyi_cd(k: int, n: int) -> float:
-    return NEMENYI_Q_005[k] * math.sqrt(k * (k + 1) / (6 * n))
+    if k in NEMENYI_Q_005:
+        q_alpha = NEMENYI_Q_005[k]
+    else:
+        q_val = float(np.asarray(stats.studentized_range.isf(0.05, k, math.inf)).item())
+        q_alpha = q_val / math.sqrt(2.0)
+    return q_alpha * math.sqrt(k * (k + 1) / (6 * n))
 
 
 def nemenyi_pairs(ranks: pd.DataFrame) -> pd.DataFrame:

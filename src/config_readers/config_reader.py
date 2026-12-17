@@ -50,18 +50,31 @@ class BudgetConfig:
 
     mode "full": the tuning + refit FLOPs of the unconstrained single ResNet (`reference`).
     mode "threshold": that budget times rho, the fraction of its training the reference needs
-    to reach `threshold` of its quality gain over a constant predictor on validation data.
+    to reach `threshold` of its quality gain over a constant predictor on validation data
+    (floored at `min_rho` so tiny threshold epochs do not collapse the ensemble budget).
+    mode "fraction": that budget times a fixed `fraction` in (0, 1].
+    With `stop_single_early`, the budgeted single-network `resnet` baseline is also capped at
+    the reduced epoch count `e*` in "threshold" / "fraction" modes.
     """
 
     mode: str
     reference: str = "resnet_ref"
     threshold: float = 0.7
+    fraction: float = 0.25
+    min_rho: float = 0.15
+    stop_single_early: bool = True
     tolerance: float = 0.03
     max_trials: int = 200
 
     def __post_init__(self) -> None:
-        if self.mode not in ("full", "threshold"):
-            raise ValueError(f"budget.mode must be 'full' or 'threshold', not {self.mode!r}")
+        if self.mode not in ("full", "threshold", "fraction"):
+            raise ValueError(
+                f"budget.mode must be 'full', 'threshold' or 'fraction', not {self.mode!r}"
+            )
+        if not (0.0 < self.fraction <= 1.0):
+            raise ValueError(f"budget.fraction must be in (0, 1], not {self.fraction!r}")
+        if not (0.0 <= self.min_rho <= 1.0):
+            raise ValueError(f"budget.min_rho must be in [0, 1], not {self.min_rho!r}")
 
 
 @dataclass

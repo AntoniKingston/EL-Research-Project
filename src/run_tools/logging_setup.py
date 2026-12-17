@@ -4,7 +4,6 @@ a heartbeat thread reporting the current stage, and on-demand Python stack dumps
 import faulthandler
 import logging
 import os
-import resource
 import signal
 import sys
 import threading
@@ -117,7 +116,13 @@ def _memory_summary() -> str:
             rss = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
         text = f"rss {rss:.0f} MB"
     except (OSError, ValueError):
-        text = f"peak rss {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f} MB"
+        try:
+            import resource
+
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+            text = f"peak rss {peak:.0f} MB"
+        except ImportError:
+            text = "rss n/a"
     if torch.cuda.is_available() and torch.cuda.is_initialized():
         allocated = torch.cuda.memory_allocated() / 2**20
         reserved = torch.cuda.memory_reserved() / 2**20

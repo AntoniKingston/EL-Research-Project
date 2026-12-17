@@ -75,6 +75,30 @@ def _hash(obj: Any) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _merge_list(old: list | None, new: list | None) -> list:
+    out = list(old or [])
+    for item in new or []:
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _merge_raw_config(saved_cfg: dict[str, Any], raw_config: dict[str, Any]) -> dict[str, Any]:
+    """Merges scope extensions (new datasets, models, seeds) into the stored config snapshot."""
+    merged = {**saved_cfg, **raw_config}
+    if saved_cfg.get("datasets") or raw_config.get("datasets"):
+        merged["datasets"] = {
+            **(saved_cfg.get("datasets") or {}),
+            **(raw_config.get("datasets") or {}),
+        }
+    for key in ("run_datasets", "models", "refit_seeds"):
+        if key in saved_cfg and key in raw_config:
+            merged[key] = _merge_list(saved_cfg.get(key), raw_config.get(key))
+        elif key in saved_cfg and key != "run_datasets":
+            merged[key] = saved_cfg[key]
+    return merged
+
+
 def _append_csv(path: Path, rows: Iterable[dict], columns: tuple[str, ...]) -> None:
     rows = list(rows)
     if not rows:
@@ -151,15 +175,21 @@ class RunDirectory:
         atexit.register(lambda: lock.unlink(missing_ok=True))
 
     # ---------- config guard ----------
+    def _write_config_yaml(self, cfg: dict[str, Any]) -> None:
+        cfg_path = self.path / "config.yaml"
+        tmp = cfg_path.with_name("config.yaml.tmp")
+        tmp.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+        os.replace(tmp, cfg_path)
+
     def _guard(self, raw_config: dict[str, Any], dataset_specs: dict[str, dict]) -> None:
         current = _fingerprint(raw_config, dataset_specs)
         fp_path = self.path / "config_fingerprint.json"
         if not fp_path.exists():
-            (self.path / "config.yaml").write_text(yaml.safe_dump(raw_config, sort_keys=False))
-            fp_path.write_text(json.dumps({**current, "hash": _hash(current)}, indent=2))
+            self._write_config_yaml(raw_config)
+            self.write_json(fp_path, {**current, "hash": _hash(current)})
             return
 
-        saved = json.loads(fp_path.read_text())
+        saved = json.loads(fp_path.read_text(encoding="utf-8"))
         problems = [
             f"{k}: {saved['guarded'].get(k)!r} -> {current['guarded'].get(k)!r}"
             for k in GUARDED_KEYS
@@ -180,10 +210,16 @@ class RunDirectory:
                 f"Config differs from the one stored in {self.path} in result-affecting "
                 "settings:\n  " + "\n  ".join(problems) + "\nUse a new run_name or --fresh."
             )
-        # Scope changes (new datasets/models/seeds) are fine; remember new dataset specs.
+        # Scope changes (new datasets/models/seeds) are fine; remember new dataset specs and
+        # keep config.yaml synchronized so downstream analysis sees new dataset options.
         merged = {**saved["datasets"], **current["datasets"]}
         saved["datasets"] = merged
-        fp_path.write_text(json.dumps(saved, indent=2))
+        self.write_json(fp_path, saved)
+        cfg_path = self.path / "config.yaml"
+        saved_cfg = (
+            yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {} if cfg_path.exists() else {}
+        )
+        self._write_config_yaml(_merge_raw_config(saved_cfg, raw_config))
 
     # ---------- paths ----------
     def study_path(self, dataset: str, fold: int, method: str) -> Path:
@@ -405,16 +441,16 @@ def run_budgeted_study(
     should_stop: Callable[[], bool],
     refit_estimate: Callable[[optuna.trial.FrozenTrial], float],
     refit_prior: float,
+    refit_per_hpo: float = 1.25,
 ) -> bool:
     """Runs trials while the FLOP budget allows another one. Returns False if stopped early.
 
     The tuning FLOPs (`flops` user attribute of every finished trial, pruned ones included)
     plus a reserve for the final refit must stay within `(1 + tolerance) * budget`:
     a new trial starts only if the mean cost of the previous trials still fits, and each trial
-    may spend at most what is left (`objective(trial, seed, flop_budget)` stops training before
-    an epoch that would exceed it). The refit reserve is `refit_estimate(best trial)`, or
-    `refit_prior` before any trial has finished. All decisions depend only on stored trials,
-    so a resumed study repeats them exactly.
+    is capped so that both the incumbent best trial's refit (`reserve`) and this trial's own
+    refit if it wins (`<= refit_per_hpo * trial_flops`) fit within `limit - spent`. All
+    decisions depend only on stored trials, so a resumed study repeats them exactly.
     """
     limit = (1.0 + tolerance) * budget
     while True:
@@ -426,16 +462,18 @@ def run_budgeted_study(
         reserve = refit_estimate(study.best_trial) if complete else refit_prior
         if trials and spent + spent / len(trials) + reserve > limit:
             break
-        if trials and limit - spent - reserve <= 0:
+        self_cap = (limit - spent) / (1.0 + max(refit_per_hpo, 0.0))
+        remaining = min(limit - spent - reserve, self_cap) if complete else self_cap
+        if trials and remaining <= 0:
             break
         if should_stop():
             return False
         done = len(trials)
         study.sampler = optuna.samplers.TPESampler(seed=base_seed + done)
-        remaining = limit - spent - reserve
+        trial_budget = max(remaining, 0.0)
         try:
             study.optimize(
-                lambda t, s=base_seed + done, r=remaining: objective(t, s, r), n_trials=1
+                lambda t, s=base_seed + done, r=trial_budget: objective(t, s, r), n_trials=1
             )
             _log_trial_end(study)
         except TrainingInterrupted:

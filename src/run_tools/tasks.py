@@ -37,7 +37,12 @@ from src.model_tools.evaluation import (
     extra_metrics,
     similarity_matrices,
 )
-from src.model_tools.model_manager import MODEL_REGISTRY, STAGE1_MODEL, IModelManager
+from src.model_tools.model_manager import (
+    MODEL_REGISTRY,
+    STAGE1_MODEL,
+    IModelManager,
+    ResnetManager,
+)
 from src.model_tools.utils import OPTIMIZERS, RunContext
 from src.models.base import TrainingInterrupted
 from src.models.sequential import SequentialEnsemble
@@ -117,11 +122,16 @@ def method_managers(cfg: ExperimentConfig) -> dict[str, IModelManager]:
 
 def refit_flops_estimate(attrs: dict[str, Any], n_train: int, batch_size: int) -> float:
     """Training FLOPs of a refit of the trial with user attributes `attrs` on `n_train` rows:
-    per phase, FLOPs of one step x steps per epoch x refit epochs."""
+    per phase, FLOPs of one step x steps per epoch x refit epochs, plus any one-off caching
+    FLOPs (`extra_flops`, e.g. frozen predecessors in `SequentialEnsemble`)."""
     steps = max(n_train // batch_size, 1)
     step_flops = attrs.get("step_flops") or []
     epochs = attrs.get("phase_epochs") or [attrs.get("best_epoch", 0)]
-    return float(sum(f * steps * e for f, e in zip(step_flops, epochs, strict=False)))
+    extra_flops = attrs.get("extra_flops") or []
+    n_phases = min(len(step_flops), len(epochs))
+    train_cost = sum(step_flops[i] * steps * epochs[i] for i in range(n_phases))
+    cache_cost = sum(extra_flops[:n_phases])
+    return float(train_cost + cache_cost)
 
 
 def constant_predictor_loss(fold_data: FoldData, is_classification: bool) -> float:
@@ -290,16 +300,25 @@ class TaskRunner:
         )
         extra: dict[str, Any] = {}
         if self._is_budgeted(manager):
+            assert self.cfg.budget is not None
             budget = self._budget(key, dataset, inner[0])
             extra |= budget
+            if (
+                self.cfg.budget.mode in ("threshold", "fraction")
+                and self.cfg.budget.stop_single_early
+                and isinstance(manager, ResnetManager)
+            ):
+                ctx.max_epochs = min(ctx.max_epochs, max(int(budget["threshold_epoch"]), 1))
             n_outer = len(self.fold_data(key.dataset, key.fold, "outer").X_train)
+            steps_inner = max(len(inner[0].X_train) // ctx.batch_size, 1)
+            steps_outer = max(n_outer // ctx.batch_size, 1)
+            refit_per_hpo = steps_outer / (steps_inner * ((repeats + 1) // 2))
 
             def objective(trial: optuna.Trial, seed: int, flop_budget: float) -> float:
                 return manager.hyperparameters_study(
                     trial, ctx, inner_arg, backbone, seed, self.stop.should_stop, flop_budget
                 )
 
-            assert self.cfg.budget is not None
             finished = run_budgeted_study(
                 study,
                 objective,
@@ -310,6 +329,7 @@ class TaskRunner:
                 self.stop.should_stop,
                 lambda t: refit_flops_estimate(t.user_attrs, n_outer, ctx.batch_size),
                 budget["refit_share"] * budget["budget"],
+                refit_per_hpo=refit_per_hpo,
             )
         else:
 
@@ -331,7 +351,7 @@ class TaskRunner:
             assert self.cfg.budget is not None
             limit = (1.0 + self.cfg.budget.tolerance) * extra["budget"]
             extra["hpo_flops"] = hpo_flops
-            extra["refit_flop_budget"] = limit - hpo_flops
+            extra["refit_flop_budget"] = max(limit - hpo_flops, 0.0)
         selection = {
             "params": best.params,
             "backbone": backbone,
@@ -372,10 +392,19 @@ class TaskRunner:
         hpo_ref = sum(float(t.user_attrs.get("flops", 0.0)) for t in trials)
         refit_ref = refit_flops_estimate(best.user_attrs, n_outer, ctx_batch)
         full = hpo_ref + refit_ref
-        rho, e_star = 1.0, int(best.user_attrs.get("best_epoch", 0))
+        best_epoch_ref = max(int(best.user_attrs.get("best_epoch", 1)), 1)
+        rho, e_star = 1.0, best_epoch_ref
         if budget_cfg.mode == "threshold":
             loss0 = constant_predictor_loss(inner, dataset.is_classification)
-            rho, e_star = threshold_fraction(best, loss0, budget_cfg.threshold)
+            rho_raw, e_star_raw = threshold_fraction(best, loss0, budget_cfg.threshold)
+            if rho_raw < budget_cfg.min_rho:
+                rho = budget_cfg.min_rho
+                e_star = min(max(math.ceil(rho * best_epoch_ref), e_star_raw, 1), best_epoch_ref)
+            else:
+                rho, e_star = rho_raw, e_star_raw
+        elif budget_cfg.mode == "fraction":
+            rho = budget_cfg.fraction
+            e_star = min(max(round(rho * best_epoch_ref), 1), best_epoch_ref)
         if not math.isfinite(full) or full <= 0:
             raise RuntimeError(f"{key}: the reference study has no FLOP records")
         return {

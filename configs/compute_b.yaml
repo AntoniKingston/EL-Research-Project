@@ -72,9 +72,11 @@ run_datasets:
   - compass
 
 budget:
-  mode: threshold
+  mode: threshold      # or "fraction" with `fraction: 0.25` for a fixed share of the full budget
   reference: resnet_ref
   threshold: 0.7
+  min_rho: 0.15        # floor on rho so fast initial drops do not collapse the ensemble budget
+  stop_single_early: true  # cap the budgeted single `resnet` at the reduced threshold epoch e*
   tolerance: 0.03
   max_trials: 200
 backbone_source: "{project_dir}/results/main"

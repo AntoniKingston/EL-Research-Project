@@ -78,7 +78,7 @@ ENSEMBLES = (
     "seq_cka",
     "seq_cos",
 )
-METHOD_COLORS = {m: f"C{i}" for i, m in enumerate(ENSEMBLES)}
+METHOD_COLORS = {**{m: f"C{i}" for i, m in enumerate(ENSEMBLES)}, "batchensemble": "C8"}
 MEASURE_LABELS = {"cka": r"$\Phi_{\mathrm{CKA}}$", "cosine": r"$\Phi_{\mathrm{Cos}}$"}
 SEARCH_BOUNDS = {"additive_coef": (0.05, 1.0), "orthogonality_weight": (1e-3, 10.0)}
 
@@ -269,8 +269,16 @@ def per_dataset_table(
 
 
 def bold_extreme(values: list[float], fmt: str, lowest: bool) -> list[str]:
-    target = min(values) if lowest else max(values)
-    return [rf"\textbf{{{v:{fmt}}}}" if np.isclose(v, target) else f"{v:{fmt}}" for v in values]
+    finite = [v for v in values if np.isfinite(v)]
+    if not finite:
+        return ["--"] * len(values)
+    target = min(finite) if lowest else max(finite)
+    return [
+        "--"
+        if not np.isfinite(v)
+        else (rf"\textbf{{{v:{fmt}}}}" if np.isclose(v, target) else f"{v:{fmt}}")
+        for v in values
+    ]
 
 
 # ---------- critical difference diagram ----------
@@ -600,8 +608,16 @@ def diagnostic_outputs(
 
 
 # ---------- §7.4 extensions: standardized tests, extra metrics, robustness ----------
-EXTRA_CLF = ("ece", "brier", "misclf_auroc")
-EXTRA_LABELS = {"ece": "ECE", "brier": "Brier", "misclf_auroc": "Misclf. AUROC"}
+EXTRA_CLF = ("ece", "brier", "misclf_auroc", "disagree_auroc")
+EXTRA_REG = ("disagree_spearman",)
+EXTRA_HIGHER_BETTER = frozenset({"misclf_auroc", "disagree_auroc", "disagree_spearman"})
+EXTRA_LABELS = {
+    "ece": "ECE",
+    "brier": "Brier",
+    "misclf_auroc": "Misclf. AUROC",
+    "disagree_auroc": "Disagree. AUROC",
+    "disagree_spearman": r"Disagree. $\rho_S$",
+}
 CORRUPTIONS = ("noise0.1", "noise0.3", "miss0.1", "miss0.3")
 CORRUPTION_LABELS = {
     "noise0.1": r"noise $0.1\sigma$",
@@ -667,42 +683,77 @@ def standardized_outputs(
 
 
 def extra_metric_outputs(out_dir: Path, tables_dir, df: pd.DataFrame, methods: list[str]) -> None:
-    """Calibration / uncertainty (classification) and robustness to corrupted test features:
-    means over all runs of each dataset, then over datasets. Skipped if the run has none."""
+    """Calibration / uncertainty (classification and regression member disagreement) and
+    robustness to corrupted test features: means over all runs of each dataset, then over
+    datasets. Skipped if the run has none."""
     metrics = set(df["metric"])
     clf = [m for m in EXTRA_CLF if m in metrics]
-    if clf:
-        sub = df[(df["task"] == "classification") & df["metric"].isin(clf)]
-        per_dataset = sub.groupby(["metric", "dataset", "method"])["value"].mean()
-        table = per_dataset.groupby(["metric", "method"]).mean().unstack(0)
-        table.to_csv(out_dir / "calibration.csv")
+    reg = [m for m in EXTRA_REG if m in metrics]
+    shown = [*clf, *reg]
+    if shown:
+        parts = []
+        if clf:
+            sub_clf = df[(df["task"] == "classification") & df["metric"].isin(clf)]
+            parts.append(
+                sub_clf.groupby(["metric", "dataset", "method"])["value"]
+                .mean()
+                .groupby(["metric", "method"])
+                .mean()
+            )
+        if reg:
+            sub_reg = df[(df["task"] == "regression") & df["metric"].isin(reg)]
+            parts.append(
+                sub_reg.groupby(["metric", "dataset", "method"])["value"]
+                .mean()
+                .groupby(["metric", "method"])
+                .mean()
+            )
+        table = pd.concat(parts).unstack(0).reindex(columns=shown)
         present = [m for m in methods if m in table.index]
+        table = table.reindex(present)
+        table.to_csv(out_dir / "calibration.csv")
         cells = {
             metric: bold_extreme(
-                [float(table.loc[m, metric]) for m in present],
+                [
+                    float(table.loc[m, metric]) if metric in table.columns else float("nan")
+                    for m in present
+                ],
                 ".4f",
-                lowest=metric not in HIGHER_IS_BETTER and metric != "misclf_auroc",
+                lowest=metric not in HIGHER_IS_BETTER and metric not in EXTRA_HIGHER_BETTER,
             )
-            for metric in clf
+            for metric in shown
         }
         body = [
-            " & ".join([METHOD_LABELS[m], *[cells[c][i] for c in clf]]) + r" \\"
+            " & ".join([METHOD_LABELS[m], *[cells[c][i] for c in shown]]) + r" \\"
             for i, m in enumerate(present)
         ]
+        reg_note = (
+            f"; Disagree.\\ $\\rho_S$: Spearman correlation between member prediction spread and "
+            f"absolute error on the {Counts.reg} regression datasets (higher is better)"
+            if reg
+            else ""
+        )
+        disagree_note = (
+            "; Disagree.\\ AUROC: AUROC of member mutual-information disagreement for detecting "
+            "misclassified samples (higher is better; -- for single models)"
+            if "disagree_auroc" in clf
+            else ""
+        )
         write_table(
             tables_dir / "calibration.tex",
             f"Calibration and uncertainty on the {Counts.clf} classification datasets (mean over "
             "datasets of the mean over all runs). ECE: expected calibration error of the top "
             "label (15 equal-width bins, lower is better); Brier: multiclass Brier score (lower "
             "is better); Misclf.\\ AUROC: AUROC of the maximum predicted probability for "
-            "separating correctly from incorrectly classified test samples (higher is better).",
+            "separating correctly from incorrectly classified test samples (higher is better)"
+            f"{disagree_note}{reg_note}.",
             "tab:calibration",
-            "l" + "c" * len(clf),
-            r"\textbf{Method} & " + " & ".join(EXTRA_LABELS[c] for c in clf),
+            "l" + "c" * len(shown),
+            r"\textbf{Method} & " + " & ".join(EXTRA_LABELS[c] for c in shown),
             body,
         )
         print("\nCalibration / uncertainty:")
-        print(table.loc[present].round(4).to_string())
+        print(table.round(4).to_string())
 
     corrupted = [c for c in CORRUPTIONS if any(m.endswith("@" + c) for m in metrics)]
     if not corrupted:

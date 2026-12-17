@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import torch
 from scipy.special import softmax
+from scipy.stats import spearmanr
 from sklearn.metrics import (
     accuracy_score,
     log_loss,
@@ -145,6 +146,68 @@ NOISE_LEVELS = (0.1, 0.3)
 MISSING_RATES = (0.1, 0.3)
 
 
+def _prediction_candidates(model: TabularModel, X: np.ndarray) -> np.ndarray | None:
+    """Per-member or per-stage predictions (M, N, out) on X, or None for single models."""
+    if not isinstance(model, Ensemble | SequentialEnsemble | BatchEnsemble):
+        return None
+    member_outputs, _ = _member_outputs_and_latents(model, X)
+    if isinstance(model, Ensemble | SequentialEnsemble):
+        weights = model.active_member_weights.cpu().numpy()[:, None, None]
+        return np.cumsum(weights * member_outputs, axis=0)
+    return member_outputs
+
+
+def disagreement_metrics(model: TabularModel, fold_data: FoldData) -> dict[str, float]:
+    """Uncertainty estimates derived from member disagreement and their error-detection quality.
+
+    Classification: mutual information across member/staged class distributions (`disagree_mi`)
+    and its AUROC for detecting misclassified test samples (`disagree_auroc`).
+    Regression: target-normalized member prediction spread (`disagree_std`) and its Spearman rank
+    correlation with the ensemble's absolute test error (`disagree_spearman`).
+    Returns {} for single models.
+    """
+    candidates = _prediction_candidates(model, fold_data.X_eval)
+    if candidates is None:
+        return {}
+    if model.is_classification:
+        member_probs = softmax(candidates.astype(np.float64), axis=-1)
+        mean_probs = member_probs.mean(axis=0)
+        eps = 1e-12
+        total_ent = -(mean_probs * np.log(np.clip(mean_probs, eps, 1.0))).sum(axis=-1)
+        cond_ent = (
+            -(member_probs * np.log(np.clip(member_probs, eps, 1.0))).sum(axis=-1).mean(axis=0)
+        )
+        mi = np.maximum(total_ent - cond_ent, 0.0)
+        ens_logits = (
+            candidates[-1]
+            if isinstance(model, Ensemble | SequentialEnsemble)
+            else candidates.mean(axis=0)
+        )
+        incorrect = (ens_logits.argmax(axis=-1) != fold_data.y_eval).astype(float)
+        if 0 < incorrect.sum() < len(incorrect):
+            auroc = float(roc_auc_score(incorrect, mi)) if np.ptp(mi) > 0 else 0.5
+        else:
+            auroc = float("nan")
+        return {"disagree_mi": float(mi.mean()), "disagree_auroc": auroc}
+
+    inverse = fold_data.preprocessor.inverse_target
+    y_true = inverse(fold_data.y_eval)
+    member_preds = np.vstack([inverse(c.reshape(-1)) for c in candidates])
+    ens_pred = (
+        member_preds[-1]
+        if isinstance(model, Ensemble | SequentialEnsemble)
+        else member_preds.mean(axis=0)
+    )
+    spread = member_preds.std(axis=0)
+    abs_err = np.abs(y_true - ens_pred)
+    if np.ptp(spread) > 0 and np.ptp(abs_err) > 0:
+        corr = float(np.asarray(spearmanr(spread, abs_err).statistic).item())
+    else:
+        corr = 0.0
+    norm_spread = float((spread / fold_data.preprocessor.y_std).mean())
+    return {"disagree_std": norm_spread, "disagree_spearman": corr}
+
+
 def calibration_metrics(probs: np.ndarray, y: np.ndarray) -> dict[str, float]:
     """Top-label expected calibration error (15 equal-width bins), multi-class Brier score and
     the AUROC of detecting misclassified samples by the max-probability confidence."""
@@ -204,6 +267,7 @@ def extra_metrics(
     if model.is_classification:
         logits = model.predict(fold_data.X_eval).astype(np.float64)
         out |= calibration_metrics(softmax(logits, axis=-1), fold_data.y_eval)
+    out |= disagreement_metrics(model, fold_data)
     if fold_data.X_eval_raw is None:
         return out
     tracked = ("nll", "accuracy") if model.is_classification else ("rmse",)

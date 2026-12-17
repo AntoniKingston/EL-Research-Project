@@ -35,6 +35,7 @@ class SequentialEnsemble(TabularModel):
     """
 
     member_weights: torch.Tensor
+    _n_active: torch.Tensor
 
     def __init__(
         self,
@@ -87,9 +88,17 @@ class SequentialEnsemble(TabularModel):
         weights = torch.full((ensemble_size,), float(additive_coef))
         weights[0] = 1.0
         self.register_buffer("member_weights", weights)
-        self.n_active = ensemble_size
+        self.register_buffer("_n_active", torch.tensor(ensemble_size, dtype=torch.long))
         self.member_epochs: list[int] | None = None
         self._progress: dict[str, Any] = {}
+
+    @property
+    def n_active(self) -> int:
+        return int(self._n_active.item())
+
+    @n_active.setter
+    def n_active(self, value: int) -> None:
+        self._n_active.fill_(int(value))
 
     # ---------- inference ----------
     def _members(self) -> list[Resnet]:
@@ -155,13 +164,31 @@ class SequentialEnsemble(TabularModel):
         """Trains the members sequentially (see the class docstring). `epochs` is the
         per-member maximum with validation data, and the per-member epoch count of a refit
         without `configure_refit`."""
+        best_reported: float | None = None
+
+        def report_incumbent(step: int, monitored: float) -> None:
+            """Reports the incumbent best ensemble loss once member 1 is frozen, so transient
+            initialization spikes of newly added members m >= 2 do not trigger false pruning."""
+            nonlocal best_reported
+            if on_epoch_end is None:
+                return
+            prefix_val = self._progress["prefix_val"]
+            if prefix_val is None:
+                on_epoch_end(step, monitored)
+                return
+            candidates = [float(prefix_val), float(monitored)]
+            if best_reported is not None:
+                candidates.append(best_reported)
+            best_reported = min(candidates)
+            on_epoch_end(step, best_reported)
+
         ctx = self._make_context(
             checkpoint_path,
             lr=lr,
             wd=wd,
             optimizer=optimizer,
             batch_size=batch_size,
-            on_epoch_end=on_epoch_end,
+            on_epoch_end=report_incumbent if on_epoch_end is not None else None,
             checkpoint_every=checkpoint_every,
             should_stop=should_stop,
             flop_budget=flop_budget,
@@ -237,10 +264,12 @@ class SequentialEnsemble(TabularModel):
                 pending_extra = flops
 
         states: list[_FitState] = []
+        budget_exhausted = False
         for m in range(completed, n_phases):
             if self._progress["stopped"]:
                 break
             if ctx.flop_budget is not None and m > 0 and ctx.spent >= ctx.flop_budget:
+                budget_exhausted = True
                 log.log(VERBOSE, "      FLOP budget reached before member %d", m + 1)
                 break
             set_stage(epoch=None)
@@ -301,6 +330,8 @@ class SequentialEnsemble(TabularModel):
             "val_loss": [x for s in states for x in s.loss_history["val_loss"]],
         }
         self._finish_fit(ctx, states)
+        if budget_exhausted:
+            self.flop_budget_exhausted = True
         return self
 
     def _step_loss(self, member, w, X_t, y_t, F_train, Z_cache):
